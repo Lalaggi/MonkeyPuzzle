@@ -45,6 +45,13 @@ def main() -> None:
     if not args.keep_ple:
         drop_tensors.add("per_layer_token_embd.weight")
 
+    def drop_tensor(name: str) -> bool:
+        if name in drop_tensors:
+            return True
+        # blk.<i>.ple_* projections (key/value/conv/norms) only exist for the
+        # PLE layer; without ple.* metadata the loader never creates them.
+        return not args.keep_ple and ".ple_" in name
+
     first = GGUFReader(args.inputs[0])
     arch_field = first.fields.get("general.architecture")
     arch = str(arch_field.contents()) if arch_field is not None else None
@@ -62,7 +69,8 @@ def main() -> None:
                 continue
             seen_kv.add(key)
             lk = key.lower()
-            if key in ("general.split.no", "general.split.count"):
+            if lk in ("split.no", "split.count", "split.tensors.count",
+                      "general.split.no", "general.split.count"):
                 dropped_kv.append(key)
                 continue
             if not args.keep_ple and "ple" in lk:
@@ -72,7 +80,7 @@ def main() -> None:
             sub = field.types[1] if len(field.types) > 1 else None
             writer.add_key_value(key, field.contents(), vtype, sub)
         for tensor in reader.tensors:
-            if tensor.name in drop_tensors:
+            if drop_tensor(tensor.name):
                 dropped_tensors.append(tensor.name)
                 continue
             writer.add_tensor(tensor.name, tensor.data)

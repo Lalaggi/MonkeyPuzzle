@@ -46,11 +46,19 @@ Only the parts that shape our adapter/streaming design.
    gate/up + shared gate/up) → (all experts' down + shared down)`,
    `keep = (router gate, shared-expert gate, hyper-connection
    mixers, indexer q/k, PLE.* at layer 1, norms-adjacent smalls)`.
-   Whether transformers exposes experts as 256×3 `nn.Linear`s or as
-   fused parameters decides if `planned_linears` can be reused or a
-   custom MoE quantizer path is needed — check when the venv lands
-   (T2.1). Hooks on per-expert Linears would naturally capture
-   routed-token subsets for Hessians.
+   **Verified in transformers 5.27.0** (`modeling_qwen4_moe.py`):
+   routed experts are *fused 3-D Parameters*
+   (`Qwen4MoeTextExperts.gate_up_proj` [256,1024,2048],
+   `down_proj` [256,2048,512]) applied via `F.linear` in a per-expert
+   loop — **not** `nn.Linear`s, so `planned_linears` cannot be reused
+   for routed experts. The shared expert *is* an `nn.Linear` MLP.
+   Custom capture: instrument `Experts.forward` to accumulate
+   per-expert Hessians (gate_up input = block input rows routed to e;
+   down input = `silu(gate)·up` for those rows) into CPU accumulators
+   (256 × 2048² fp32 ≈ 4.3 GB RAM) while returning the exact original
+   output; then GPTQ each expert's fused matrices (gate/up rows share
+   one Hessian). Router is precise/deterministic, so routing can be
+   recomputed identically during capture.
 3. **Hessian memory**: gate/up of one expert share an input Hessian;
    256 experts × 2048² fp32 ≈ 4.3 GB — accumulate on CPU or chunk
    experts (DESIGN.md). Down-proj Hessians are [512,512], cheap.

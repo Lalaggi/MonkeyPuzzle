@@ -16,7 +16,7 @@ the gate for moving on.
 - [x] T0.7 Prototype ternary core in numpy: Hadamard rotation, RTN ternary,
       PTQ1_0 codec; tests incl. byte-parity vs OpenBonsai codec
 - [x] T0.8 Feasibility verdict + decision gate (`docs/FEASIBILITY.md`)
-- [~] T0.9 Build upstream llama.cpp CUDA locally (background; for T1)
+- [x] T0.9 Build upstream llama.cpp CUDA locally (build 756aea7, RTX 3060 detected)
 
 **Exit criterion:** user picks an option from the FEASIBILITY gate (A–E).
 ✅ **Decision (2026-12-09): measure engram first, then PTQ ternary with
@@ -27,12 +27,15 @@ spend cap $5, re-confirm before any API calls).
 
 ## Phase 1 — Baselines & the engram question
 
-- [ ] T1.1 Run an existing Unsloth GGUF quant (UD-IQ2_XS or UD-Q4_K_XL)
-      under local llama.cpp; record VRAM, pp/tg speeds (`llama-bench`)
-- [ ] T1.2 **Engram ablation**: same quant with engram (SSD) vs without PLE
-      (`--ple` absent / PLE-disabled build): WikiText PPL + KLD/top-1 vs
-      the engram-on reference + GSM8K-50/HumanEval-25 spot check.
-      Decides drop-vs-keep-engram (Options A/B/D vs C).
+- [x] T1.1 Run an existing Unsloth GGUF quant (UD-IQ2_XS) under local
+      llama.cpp; record pp/tg speeds (`llama-bench`): pp512 876 t/s,
+      tg128 29.3 t/s at `-ngl 30` (full offload OOMs)
+- [x] T1.2 **Engram ablation**: same quant, engram on (SSD-lazy) vs off
+      (patched qwen4exp ignoring PLE): WikiText-2 PPL 6.69 → **34.71**
+      (+1.65 nats/token), generation degenerates to token salad within
+      ~40 tokens. **Dropping the engram is catastrophic, not minor**
+      (see docs/RESULTS.md). Decides drop-vs-keep-engram: KEEP (or
+      train-for-recovery), pending user re-decision at Phase-1 gate.
 - [ ] T1.3 Baseline quality table: BF16-proxy numbers from Unsloth's suite
       vs our local harness on the same subsets (sanity: harness matches)
 - [ ] T1.4 Sensitivity scan design (which tensors hurt if ternarized:
@@ -45,8 +48,10 @@ Q2_0 vs Prism PTQ1_0) chosen with measurements, not preferences.
 
 ## Phase 2 — Quantizer: qwen4moe adapter + MoE GPTQ
 
-- [ ] T2.1 venv: Python 3.12 (uv) + torch CUDA + transformers with
+- [~] T2.1 venv: Python 3.12 (uv) + torch CUDA + transformers with
       Qwen4Moe support; verify BF16 layer loads/runs on CPU (offload)
+      (uv venv done; transformers 5.20.2 installed; torch 2.14.1 cu130
+      install retrying after a pypi.nvidia.com timeout on nvidia-cusparse)
 - [ ] T2.2 Layerwise-streaming executor: one layer resident at a time,
       calibration activation capture per layer (disk-backed)
 - [ ] T2.3 Attention-side GPTQ for Qwen4 blocks (DeltaNet qkv/z/out,

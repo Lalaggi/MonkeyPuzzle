@@ -90,6 +90,33 @@ consider precise embed/head if budget allows), and treat **B** as a
 stretch experiment measured against A. Skip C unless the engram-drop
 measurement (G5) comes back catastrophic.
 
+## Addendum 2026-12-09 — Phase-1 measurement changes the answer
+
+User decision at the first gate: measure engram first, then PTQ ternary
+with engram dropped. Measurement done (`docs/RESULTS.md`): dropping the
+engram costs **+1.65 nats/token** (WikiText-2 PPL 6.69 → 34.71 on
+UD-IQ2_XS) and generation degenerates quickly. PTQ toward a PLE-off
+reference would preserve that degraded function — it cannot recover
+PLE-on quality, because GPTQ only rounds weights; it does not retrain
+the network for the missing layer-1 injection.
+
+Revised options:
+
+| Option | Size (weights) | Expected quality | Risks |
+|---|---:|---|---|
+| **C2. 1-bit main + ternary engram** | 5.05 + 4.48 ≈ 9.5 GB (+precise/KV/overhead ≈ 10.9 GB total) | Engram present; 1-bit main PTQ-only is the weak link (code/math). Engram ternary (embedding) cost unmeasured. | Runtime: PTQ1_0 `per_layer_token_embd` gather on GPU may need new kernel work in Prism fork. |
+| **C3. Ternary main + 1-bit engram** | 7.85 + 2.88 ≈ 10.7 GB (+overhead ≈ 11.9 GB) | Best main quality of the keep-engram options; 1-bit engram (embedding) cost unmeasured, plausibly moderate. | Borderline VRAM at ctx ≥8k; same gather-kernel question; custom 1-bit engram packing. |
+| **F. Ternary main (fully VRAM) + engram streamed from SSD** | 7.9 GB VRAM + 11.5 GB SSD (IQ4_NL) or 4.5 GB (ternary, if kernel works) | Highest quality path that is buildable: main-side PTQ loss only, engram intact. | Violates "fully in VRAM" for the engram tensor only. This is exactly Unsloth's deployment model. |
+| **G. Drop engram + train for recovery** | 7.9 GB | Unknown. Blockwise scale distillation toward PLE-on teacher *might* recover a fraction; starting PPL ~35 leaves a long way back. | Research risk; weeks of experiments; may still land far below BF16. API traces cheap (~$0.25) but training capacity is the bottleneck, not data. |
+| **E. Stop; use UD-IQ2_XS as-is** | 12.95 GB main (partial offload) + engram SSD | Already running: 876 pp / 29 tg t/s, PPL 6.69. | Not fully VRAM; IQ2 quality < BF16. |
+
+Recommendation after measurement: **F** if "fully in VRAM" can flex for
+the engram table specifically (it is a lookup table read sparsely —
+arguably the least "weight-like" tensor in the model), else **C3** with
+ctx capped at 4096 and `-np 1`, accepting borderline VRAM. G is a
+research bet, not an engineering plan. A (drop engram, PTQ-only) is
+withdrawn.
+
 ## What was already begun before this gate
 
 - This repo's docs, budget calculator, parameter counter, and a tested

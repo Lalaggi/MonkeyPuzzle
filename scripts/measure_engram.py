@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -34,10 +35,12 @@ PROMPTS = [
 ]
 
 
-def run(cmd: list[str], log: Path, timeout: int = 1800) -> tuple[int, str]:
+def run(cmd: list[str], log: Path, timeout: int = 1800,
+        env_extra: dict | None = None) -> tuple[int, str]:
     print("+", " ".join(cmd), flush=True)
     t0 = time.time()
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    env = {**os.environ, **env_extra} if env_extra else None
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     out = p.stdout + "\n--- stderr ---\n" + p.stderr
     log.write_text(out)
     print(f"  exit={p.returncode} ({time.time() - t0:.1f}s) -> {log}", flush=True)
@@ -55,7 +58,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bin", required=True, help="llama.cpp build/bin dir")
     ap.add_argument("--model-on", required=True, help="GGUF with engram (split shard 1 ok)")
-    ap.add_argument("--model-off", required=True, help="PLE-stripped GGUF")
+    ap.add_argument("--model-off", default=None,
+                    help="PLE-stripped GGUF; default: same file with "
+                         "SQUISHML_DISABLE_PLE=1 (patched llama.cpp qwen4exp)")
     ap.add_argument("--wiki", default="data/wikitext-2-raw/wiki.test.raw")
     ap.add_argument("--chunks", type=int, default=8)
     ap.add_argument("--ctx", type=int, default=512)
@@ -73,24 +78,26 @@ def main() -> None:
     outdir.mkdir(parents=True, exist_ok=True)
     results: dict = {"config": vars(args), "started": stamp}
 
+    off_model = args.model_off or args.model_on
+    off_env = None if args.model_off else {"SQUISHML_DISABLE_PLE": "1"}
     variants = [
-        ("engram_on", args.model_on, free),
-        ("engram_off", args.model_off, []),
+        ("engram_on", args.model_on, free, None),
+        ("engram_off", off_model, [], off_env),
     ]
-    for name, model, extra in variants:
+    for name, model, extra, env_extra in variants:
         r: dict = {}
         # perplexity
         rc, out = run([str(b / "llama-perplexity"), "-m", model, "-f", args.wiki,
                        "-c", str(args.ctx), "--chunks", str(args.chunks),
                        "-ngl", str(args.ngl), *extra],
-                      outdir / f"{name}-perplexity.log")
+                      outdir / f"{name}-perplexity.log", env_extra=env_extra)
         r["perplexity"] = parse_ppl(out)
         r["perplexity_rc"] = rc
         if not args.skip_bench:
             rc, out = run([str(b / "llama-bench"), "-m", model,
                            "-p", "512", "-n", "128", "-r", "3",
                            "-ngl", str(args.ngl), *extra],
-                          outdir / f"{name}-bench.log")
+                          outdir / f"{name}-bench.log", env_extra=env_extra)
             r["bench_rc"] = rc
             r["bench_tail"] = out.strip().splitlines()[-5:]
         if not args.skip_gen:
@@ -99,7 +106,8 @@ def main() -> None:
                 rc, out = run([str(b / "llama-cli"), "-m", model,
                                "-p", prompt, "-n", "128", "--temp", "0",
                                "-c", "8192", "-ngl", str(args.ngl), *extra],
-                              outdir / f"{name}-gen{i}.log", timeout=900)
+                              outdir / f"{name}-gen{i}.log", timeout=900,
+                              env_extra=env_extra)
                 # llama-cli echoes prompt then generation; keep tail after prompt
                 gens.append({"prompt": prompt, "rc": rc,
                              "tail": out.strip().splitlines()[-25:]})
