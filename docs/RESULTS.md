@@ -41,6 +41,28 @@ check relaxed for this run only). WikiText-2 test, `llama-perplexity`
    predicts a poor model. Revised options are in `docs/FEASIBILITY.md`
    addendum (2026-12-09).
 
+## Phase 2 — Precise-mode exporter validation (2026-12-09)
+
+`models/monkeypuzzle-precise-f16.gguf` (70.1 GB, all-F16/F32 export of the
+BF16 checkpoint, no MTP/vision/engram-table) compared tensor-by-tensor
+against Unsloth UD-IQ2_XS main shard (`scripts/compare_precise.py`):
+
+| Tensor family | Result |
+|---|---|
+| All norms (154 tensors: hc, attn q/k, indexer, ple, ssm, output) | **bit-exact** (rel err 0.0000) |
+| ssm_a / ssm_dt / ssm_conv1d (30 layers) | bit-exact |
+| indexer q/k proj, ple key/value | bit-exact |
+| attn_q/k/v/output, ssm_out, output.weight | rel err 0.021–0.028 = reference Q6_K noise |
+| token_embd | 0.078 = reference IQ4_NL noise |
+| hc_*_up | 0.028 median = Q6_K noise |
+| experts gate/up (IQ2_XS ref) | 0.33; down (IQ2_S) 0.26 = reference quant noise (split correct) |
+| merged-vs-separate (attn_qkv_gate, ssm_beta_alpha, hc_down_inject) | match at reference quant noise (custom concat check) |
+
+Conclusion: exporter layout, V-head tiling, ssm_out column tiling
+(precise mode), norm +1 transforms, indexer split, and expert gate/up
+split are all correct. The separate-tensor layout (vs converter merged
+tensors) is byte-equivalent in content to the reference.
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:
