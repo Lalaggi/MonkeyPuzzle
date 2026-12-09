@@ -486,3 +486,50 @@ class StreamQuantizer:
 
 def num_experts_plus_one(experts) -> int:
     return experts.num_experts + 1
+
+
+# -- endpoints (added to StreamQuantizer) -----------------------------------
+def _quantize_endpoints(self, inps, batches, out_dir, *, damp=0.01, impl="fwht"):
+    """Ternary lm_head (GPTQ on final-mixer outputs) and token embedding
+    (GPTQ with diag(gain^2) Hessian from layer 0's first hyper-connection
+    norm, averaged over hyper-connection groups). Saves
+    endpoints/state.safetensors; returns the state."""
+    from openbonsai.formats.state import save_state as _save_state
+    mixer = self.load_final_mixer()
+    h_head = torch.zeros((self.hidden, self.hidden), dtype=torch.float32, device=self.device)
+    count = 0
+    with torch.no_grad():
+        for x, b in zip(inps, batches):
+            hn = mixer(x.to(self.device)).float().reshape(-1, self.hidden)
+            h_head += hn.T @ hn
+            count += hn.shape[0]
+    h_head /= max(count, 1)
+    del mixer
+    torch.cuda.empty_cache()
+    head_w = self.ckpt.get("lm_head.weight")
+    codes_h, scales_h, _ = quantize_rows(
+        head_w, h_head, self.signs[self.hidden], self.geometry.block,
+        group=self.geometry.group, damp=damp, impl=impl)
+    del head_w, h_head
+    # embedding gain: layer0 attn hc_norm weight [hc*hidden], zero-centered
+    w0 = self.ckpt.get(f"{TEXT_PREFIX}layers.0.attn_hyper_connection.hc_norm.weight").float()
+    gain = (1.0 + w0.view(self.hc, self.hidden).mean(0)).to(self.device)
+    h_emb = torch.diag(gain * gain)
+    emb_w = self.ckpt.get(TEXT_PREFIX + "embed_tokens.weight")
+    codes_e, scales_e, _ = quantize_rows(
+        emb_w, h_emb, self.signs[self.hidden], self.geometry.block,
+        group=self.geometry.group, damp=damp, impl=impl)
+    tensors = {
+        "lm_head": TernaryTensor(codes_h, scales_h),
+        "embed_tokens": TernaryTensor(codes_e, scales_e),
+    }
+    st = TernaryState(tensors, {self.hidden: self.signs[self.hidden]},
+                      self.geometry.block, self.geometry.group,
+                      {"stage": "streaming-endpoints"})
+    out_dir = Path(out_dir)
+    (out_dir / "endpoints").mkdir(parents=True, exist_ok=True)
+    _save_state(out_dir / "endpoints" / "state.safetensors", st)
+    return st
+
+
+StreamQuantizer.quantize_endpoints = _quantize_endpoints
