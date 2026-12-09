@@ -51,8 +51,12 @@ Q2_0 vs Prism PTQ1_0) chosen with measurements, not preferences.
       calibration activation capture per layer (disk-backed)
 - [ ] T2.3 Attention-side GPTQ for Qwen4 blocks (DeltaNet qkv/z/out,
       sparse-attn q/k/v/o) inside the streaming executor
-- [ ] T2.4 MoE GPTQ: router-aware per-expert Hessian capture; fused
-      gate_up split/GPTQ/refuse; down_proj Hessian; rare-expert fallback
+- [ ] T2.4 MoE GPTQ: router-aware per-expert Hessian capture (gate/up
+      share one Hessian per expert; ~4.3 GB if all GPU-resident — use
+      CPU accumulation or expert chunking, measure); fused gate_up
+      split/GPTQ/refuse; down_proj Hessian; rare-expert fallback.
+      NOTE: expert down input width 512 ⇒ global Hadamard block = 512
+      (see DESIGN.md) — validate block-512 in Prism runtime early (T3.3)
 - [ ] T2.5 Endpoints: ternary lm_head (GPTQ), token embedding (GPTQ w/
       layer-0 gain Hessian; PLE-absent reference), precise-tensor list
 - [ ] T2.6 Calibration data: WikiText-2 train + UltraChat + traces from

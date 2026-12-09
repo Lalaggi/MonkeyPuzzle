@@ -95,6 +95,28 @@ GSM8K-100 and HumanEval-50 subsets (thinking off, greedy) following
 OpenBonsai's protocol notes, plus `llama-bench` pp/tg on the 3060.
 Report engram-ablation (T1.2) separately from quantization loss.
 
+## Two constraints found in OpenBonsai's code (2026-12-09)
+
+1. **Hadamard block will be 512, not 4096.** OpenBonsai derives one
+   global block = largest power of two ≤4096 dividing *every* rotated
+   input width (gcd-based). Qwen4's expert `down_proj` input width is
+   512, so block = 512. Prism's runtime accepts any power-of-two block
+   but has only run *real* models at 4096 (tiny random models at 128).
+   Mitigations: (a) accept block 512 and validate with CPU-parity +
+   quality measurement; (b) keep `down_proj` in an unrotated format
+   (Q2_0-g64) and rotate everything else at 4096 — costs ~3.0 GB for
+   down-projections alone and loses rotation where SiLU outputs are
+   most heavy-tailed. Default plan: (a), revisit if quality/runtime
+   tests fail.
+2. **Per-expert Hessians are the memory bottleneck.** OpenBonsai's
+   `quantize_layer` keeps one fp32 Hessian [in,in] per linear in a
+   GPTQ group. Naively grouping all experts: gate+up share one Hessian
+   per expert (same input), 256 × (2048² × 4 B) ≈ 4.3 GB on GPU —
+   too much alongside activations on 12 GB. Plan: accumulate expert
+   Hessians on CPU (offload per batch) or in expert chunks with
+   repeated forwards; decide by measurement in T2.4. `down_proj`
+   Hessians are small ([512,512]).
+
 ## Risks
 
 - MoE GPTQ quality unknown; per-expert Hessians from ~256×2048 tokens
