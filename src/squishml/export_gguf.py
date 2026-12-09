@@ -382,7 +382,7 @@ def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | Non
         if k == "general.size_label":
             out.append((k, t, "35B")); continue
         if k == "general.name":
-            out.append((k, t, "Qwen4-35B-A3B-SquishML" + ("-ternary" if mode == "ternary" else "-precise"))); continue
+            out.append((k, t, "MonkeyPuzzle-35B-A3B" + ("-ternary" if mode == "ternary" else "-precise"))); continue
         out.append((k, t, v))
     if mode == "ternary":
         widths = sorted(signs)

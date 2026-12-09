@@ -347,8 +347,13 @@ class StreamQuantizer:
                 self.log(f"layer {li}: resumed from {save_path.name}")
                 continue
             layer = self.load_layer(li)
-            result = self._quantize_layer(layer, li, inps, batches, damp=damp, impl=impl)
+            result, report = self._quantize_layer(layer, li, inps, batches, damp=damp, impl=impl)
             tensors = {k: v for k, v in result.items()}
+            report_path = out_dir / "layers" / f"{li:04d}.report.json"
+            report_path.write_text(json.dumps(
+                {"layer": li, "seconds": time.time() - t0, **report}, indent=2))
+            self.log(f"  layer {li} report: {report['expert_tokens']} "
+                     f"identity_fallbacks={report['identity_fallbacks']}")
             st = TernaryState(tensors, {w: self.signs[w] for w in
                                         {t.shape[1] for t in tensors.values()}},
                               self.geometry.block, self.geometry.group,
@@ -397,6 +402,7 @@ class StreamQuantizer:
     def _quantize_layer(self, layer, li, inps, batches, *, damp, impl):
         mods = {n: m for n, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
         out: dict[str, TernaryTensor] = {}
+        report: dict = {"stats": {}, "expert_tokens": {}, "identity_fallbacks": 0}
         groups = self.layer_groups(li)
         for gi, group_names in enumerate(groups):
             hs: dict[str, Hessian] = {n: Hessian() for n in group_names}
@@ -438,50 +444,69 @@ class StreamQuantizer:
                     self.geometry.block, group=self.geometry.group, damp=damp, impl=impl)
                 lin.weight.data.copy_(w_new.to(lin.weight.dtype))
                 out[f"layers.{li}.{n}"] = TernaryTensor(codes.cpu(), scales.cpu())
+                report["stats"][n] = {k: float(v) for k, v in stats.items()}
                 del h_mean, w_new
             # quantize fused experts for MoE groups
             if is_moe_gu:
                 experts = layer.mlp.experts
                 all_codes, all_scales = [], []
+                rels, hrels = [], []
                 for e in range(experts.num_experts):
                     h_sum, cnt = h_gu.get(e, (None, 0))
                     w = experts.gate_up_proj[e]
                     if cnt == 0:
-                        # no calibration tokens routed: fall back to dense Hessian
+                        # no calibration tokens routed: fall back to identity Hessian
                         h_mean = torch.eye(w.shape[1], device=self.device)
+                        report["identity_fallbacks"] += 1
                     else:
                         h_mean = (h_sum / cnt).to(self.device)
-                    codes, scales, w_new, _ = quantize_linear(
+                    codes, scales, w_new, st = quantize_linear(
                         w, h_mean, self.signs[w.shape[1]], self.geometry.block,
                         group=self.geometry.group, damp=damp, impl=impl)
                     experts.gate_up_proj.data[e].copy_(w_new.to(w.dtype))
                     all_codes.append(codes.cpu()); all_scales.append(scales.cpu())
+                    rels.append(float(st["rel_mse"])); hrels.append(float(st["h_rel_err"]))
                     del h_mean, w_new
                 out[f"layers.{li}.mlp.experts.gate_up_proj"] = TernaryTensor(
                     torch.cat(all_codes, 0), torch.cat(all_scales, 0))
                 del all_codes, all_scales
+                report["stats"]["mlp.experts.gate_up_proj"] = {
+                    "rel_mse_mean": sum(rels) / len(rels), "h_rel_err_mean": sum(hrels) / len(hrels)}
+                cnts = [h_gu.get(e, (None, 0))[1] for e in range(experts.num_experts)]
+                report["expert_tokens"]["gate_up"] = {
+                    "min": min(cnts), "max": max(cnts),
+                    "zeros": sum(1 for c in cnts if c == 0)}
             if is_moe_down:
                 experts = layer.mlp.experts
                 all_codes, all_scales = [], []
+                rels, hrels = [], []
                 for e in range(experts.num_experts):
                     h_sum, cnt = h_down.get(e, (None, 0))
                     w = experts.down_proj[e]
                     if cnt == 0:
                         h_mean = torch.eye(w.shape[1], device=self.device)
+                        report["identity_fallbacks"] += 1
                     else:
                         h_mean = (h_sum / cnt).to(self.device)
-                    codes, scales, w_new, _ = quantize_linear(
+                    codes, scales, w_new, st = quantize_linear(
                         w, h_mean, self.signs[w.shape[1]], self.geometry.block,
                         group=self.geometry.group, damp=damp, impl=impl)
                     experts.down_proj.data[e].copy_(w_new.to(w.dtype))
                     all_codes.append(codes.cpu()); all_scales.append(scales.cpu())
+                    rels.append(float(st["rel_mse"])); hrels.append(float(st["h_rel_err"]))
                     del h_mean, w_new
                 out[f"layers.{li}.mlp.experts.down_proj"] = TernaryTensor(
                     torch.cat(all_codes, 0), torch.cat(all_scales, 0))
                 del all_codes, all_scales
+                report["stats"]["mlp.experts.down_proj"] = {
+                    "rel_mse_mean": sum(rels) / len(rels), "h_rel_err_mean": sum(hrels) / len(hrels)}
+                cnts = [h_down.get(e, (None, 0))[1] for e in range(experts.num_experts)]
+                report["expert_tokens"]["down"] = {
+                    "min": min(cnts), "max": max(cnts),
+                    "zeros": sum(1 for c in cnts if c == 0)}
             del h_gu, h_down, hs
             torch.cuda.empty_cache()
-        return out
+        return out, report
 
 
 def num_experts_plus_one(experts) -> int:

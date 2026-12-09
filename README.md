@@ -1,4 +1,9 @@
-# SquishML
+# SquishML — MonkeyPuzzle
+
+*MonkeyPuzzle* (Araucaria araucana) is the codename for the quantized
+artifact: like a bonsai, but spikier and far less tame. The 35B-A3B MoE
+trunk + 20B n-gram engram table does not behave like the dense models
+PrismML's Bonsai pipeline was built for.
 
 Goal: make **Qwen4-35B-A3B** (`Qwen/Qwen4-35B-A3B`, released 2026-12-04) run
 **fully resident in 12 GB of VRAM** (RTX 3060, 12288 MiB) at as high quality as
