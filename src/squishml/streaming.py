@@ -428,6 +428,7 @@ class StreamQuantizer:
                 mods[rel].weight.data.copy_(w.to(mods[rel].weight.dtype))
             del w
 
+    @torch.no_grad()
     def _forward_all(self, layer, inps, calib_ids, ranges, li):
         out = torch.empty_like(inps)
         for lo, hi in ranges:
