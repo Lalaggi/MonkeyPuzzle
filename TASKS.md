@@ -48,14 +48,16 @@ Q2_0 vs Prism PTQ1_0) chosen with measurements, not preferences.
 
 ## Phase 2 — Quantizer: qwen4moe adapter + MoE GPTQ
 
-- [~] T2.1 venv: Python 3.12 (uv) + torch CUDA + transformers with
-      Qwen4Moe support; verify BF16 layer loads/runs on CPU (offload)
-      (uv venv done; transformers 5.20.2 installed; torch 2.14.1 cu130
-      install retrying after a pypi.nvidia.com timeout on nvidia-cusparse)
-- [ ] T2.2 Layerwise-streaming executor: one layer resident at a time,
-      calibration activation capture per layer (disk-backed)
-- [ ] T2.3 Attention-side GPTQ for Qwen4 blocks (DeltaNet qkv/z/out,
-      sparse-attn q/k/v/o) inside the streaming executor
+- [x] T2.1 venv: Python 3.12 (uv) + torch 2.14.1+cu130 (CUDA OK, sm_86)
+      + transformers 5.27.0 (5.20.2 lacks qwen4_moe; 5.27 recognizes it)
+- [x] T2.2 Layerwise-streaming executor (`src/squishml/streaming.py`):
+      one layer resident at a time, activation capture per layer.
+      Tiny-model test (`scripts/test_streaming_tiny.py`): streaming
+      layer forwards bit-exact vs resident (incl. PLE layer via
+      shard-gathered embeddings), GPTQ states produced for layers 0-1
+- [~] T2.3 Attention-side GPTQ for Qwen4 blocks (DeltaNet qkv/z/out,
+      sparse-attn q/k/v/o) inside the streaming executor (implemented;
+      tiny-validated; real-checkpoint run pending BF16 download)
 - [ ] T2.4 MoE GPTQ: router-aware per-expert Hessian capture (gate/up
       share one Hessian per expert; ~4.3 GB if all GPU-resident — use
       CPU accumulation or expert chunking, measure); fused gate_up
@@ -64,11 +66,13 @@ Q2_0 vs Prism PTQ1_0) chosen with measurements, not preferences.
       (see DESIGN.md) — validate block-512 in Prism runtime early (T3.3)
 - [ ] T2.5 Endpoints: ternary lm_head (GPTQ), token embedding (GPTQ w/
       layer-0 gain Hessian; PLE-absent reference), precise-tensor list
-- [ ] T2.6 Calibration data: WikiText-2 train + UltraChat + traces from
-      T1.1's GGUF teacher (reasoning-mix recipe); test-set guards
-- [ ] T2.7 Export PTQ1_0 GGUF (extend OpenBonsai exporter: qwen4exp
-      tensor names/shapes, `prism.hadamard.*`, tokenizer/chat template)
-      with round-trip + FP64 function verification
+- [~] T2.6 Calibration data: WikiText-2 train packed (128x2048,
+      `scripts/prepare_calib.py`). UltraChat + traces (API or GGUF
+      teacher) are a Phase-4.5 upgrade; test-set guards apply there.
+- [~] T2.7 Export PTQ1_0 GGUF (`src/squishml/export_gguf.py`): layout
+      shape-validated vs Unsloth reference (0 mismatches on shared
+      names); precise-mode validation pending BF16 download.
+      Round-trip verification still to add.
 
 **Exit criteria:** tiny/random Qwen4Moe-config model runs the full
 pipeline on CPU (like OpenBonsai's tiny tests) and exports a GGUF that
