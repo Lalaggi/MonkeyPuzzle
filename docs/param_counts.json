@@ -1,0 +1,14 @@
+{
+  "gated_deltanet_attn": 1011553920,
+  "hyper_connection": 343023616,
+  "lm_head": 508559360,
+  "moe_routed_experts": 32212254720,
+  "mtp_head": 858624768,
+  "ple_ngram_engram": 20480458752,
+  "ple_small": 21028899,
+  "router_gates": 21053440,
+  "shared_experts": 125829120,
+  "sparse_full_attn": 285744640,
+  "token_embedding": 508559360,
+  "vision_tower": 446571248
+}

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "squishml"
+version = "0.1.0"
+description = "Bonsai-style ternary quantization of Qwen4-35B-A3B for 12 GB VRAM"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+# Phase 1/2 (see TASKS.md): run inside a uv-created Python 3.12 venv.
+# torch is pinned by the CUDA index in the install instructions there,
+# not here, because wheel/devices vary.
+train = ["transformers", "safetensors", "accelerate"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

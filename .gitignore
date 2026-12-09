@@ -1,0 +1,12 @@
+# Research clones (not our code)
+third_party/
+# Large artifacts
+*.gguf
+*.safetensors
+runs/
+models/
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/

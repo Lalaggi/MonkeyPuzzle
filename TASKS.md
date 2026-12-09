@@ -1,0 +1,99 @@
+# Tasks
+
+Legend: `[x]` done, `[~]` in progress, `[ ]` todo. Phase exit criteria are
+the gate for moving on.
+
+## Phase 0 — Investigation & plan (this session)
+
+- [x] T0.1 Hardware/toolchain inventory (3060 12 GB, 39 GiB RAM, 414 GB disk)
+- [x] T0.2 Verify model exists; exact param counts per category from all
+      33 safetensors headers (`scripts/param_counts.py`)
+- [x] T0.3 Read Unsloth Qwen4 research (engram precision vs presence; quant table)
+- [x] T0.4 Read Prism Bonsai formats + fork Hadamard allowlist; inspect
+      upstream/Prism `qwen4exp.cpp` (PLE-absent support; `build_lora_mm` paths)
+- [x] T0.5 Read OpenBonsai method/formats/results; clone repos to `third_party/`
+- [x] T0.6 VRAM budget model (`scripts/budget.py`, numbers reproduced)
+- [x] T0.7 Prototype ternary core in numpy: Hadamard rotation, RTN ternary,
+      PTQ1_0 codec; tests incl. byte-parity vs OpenBonsai codec
+- [x] T0.8 Feasibility verdict + decision gate (`docs/FEASIBILITY.md`)
+- [~] T0.9 Build upstream llama.cpp CUDA locally (background; for T1)
+
+**Exit criterion:** user picks an option from the FEASIBILITY gate (A–E).
+
+## Phase 1 — Baselines & the engram question
+
+- [ ] T1.1 Run an existing Unsloth GGUF quant (UD-IQ2_XS or UD-Q4_K_XL)
+      under local llama.cpp; record VRAM, pp/tg speeds (`llama-bench`)
+- [ ] T1.2 **Engram ablation**: same quant with engram (SSD) vs without PLE
+      (`--ple` absent / PLE-disabled build): WikiText PPL + KLD/top-1 vs
+      the engram-on reference + GSM8K-50/HumanEval-25 spot check.
+      Decides drop-vs-keep-engram (Options A/B/D vs C).
+- [ ] T1.3 Baseline quality table: BF16-proxy numbers from Unsloth's suite
+      vs our local harness on the same subsets (sanity: harness matches)
+- [ ] T1.4 Sensitivity scan design (which tensors hurt if ternarized:
+      layer 0/1, embed, head, indexer, hyper-connections) — fake-quant
+      on a *small* runnable proxy (GGUF quant tensor-type overrides
+      `--tensor-type` in llama-quantize can approximate this)
+
+**Exit criteria:** engram-drop cost quantified; runtime path (upstream
+Q2_0 vs Prism PTQ1_0) chosen with measurements, not preferences.
+
+## Phase 2 — Quantizer: qwen4moe adapter + MoE GPTQ
+
+- [ ] T2.1 venv: Python 3.12 (uv) + torch CUDA + transformers with
+      Qwen4Moe support; verify BF16 layer loads/runs on CPU (offload)
+- [ ] T2.2 Layerwise-streaming executor: one layer resident at a time,
+      calibration activation capture per layer (disk-backed)
+- [ ] T2.3 Attention-side GPTQ for Qwen4 blocks (DeltaNet qkv/z/out,
+      sparse-attn q/k/v/o) inside the streaming executor
+- [ ] T2.4 MoE GPTQ: router-aware per-expert Hessian capture; fused
+      gate_up split/GPTQ/refuse; down_proj Hessian; rare-expert fallback
+- [ ] T2.5 Endpoints: ternary lm_head (GPTQ), token embedding (GPTQ w/
+      layer-0 gain Hessian; PLE-absent reference), precise-tensor list
+- [ ] T2.6 Calibration data: WikiText-2 train + UltraChat + traces from
+      T1.1's GGUF teacher (reasoning-mix recipe); test-set guards
+- [ ] T2.7 Export PTQ1_0 GGUF (extend OpenBonsai exporter: qwen4exp
+      tensor names/shapes, `prism.hadamard.*`, tokenizer/chat template)
+      with round-trip + FP64 function verification
+
+**Exit criteria:** tiny/random Qwen4Moe-config model runs the full
+pipeline on CPU (like OpenBonsai's tiny tests) and exports a GGUF that
+the patched runtime loads; per-layer states resumable.
+
+## Phase 3 — Runtime: Prism fork `qwen4exp` Hadamard support
+
+- [ ] T3.1 Audit every matmul in `qwen4exp.cpp` (main+MTP graphs):
+      folded / precise / forbidden classification (table in PR)
+- [ ] T3.2 Add arch to allowlist + foldable kinds as needed; MTP-absent
+      reserved-graph coverage passes
+- [ ] T3.3 CPU parity: top-token agreement ≥99% vs PyTorch fake-quant
+      on a small exported GGUF (OpenBonsai's method)
+- [ ] T3.4 CUDA: verify PTQ1_0 expert kernels hit fused gate_up shapes;
+      `llama-bench` pp512/tg128 on RTX 3060; profile if pathological
+
+**Exit criteria:** patched fork loads our GGUF, CPU-parity passes,
+CUDA decode speed sane (≥ ~50% of the Q8_0 GGUF speed at tg).
+
+## Phase 4 — Full quantize run + evaluation
+
+- [ ] T4.1 Full streaming GPTQ run over all 40 layers (+endpoints);
+      per-layer DONE checkpoints; log tokens/expert + RTN fallbacks
+- [ ] T4.2 Export final GGUF; verify size vs `scripts/budget.py` (±2%)
+- [ ] T4.3 VRAM measurement: peak during generation at ctx 8192 and
+      32768, `-np 1`, all layers on GPU (G2)
+- [ ] T4.4 Quality suite vs references (G4/G5): PPL, KLD/top-1,
+      GSM8K-100, HumanEval-50 (thinking off), smoke prompts
+- [ ] T4.5 Failure analysis: worst layers/tensors by ablation; decide
+      mixed-precision adjustments (Option D knobs) and re-run affected
+      layers only
+
+**Exit criteria:** G1–G6 report published in `docs/RESULTS.md`, honestly,
+including where it loses to UD-IQ2_XS/Q4 quants.
+
+## Phase 5 — Stretch (only if Phase 4 measurements justify it)
+
+- [ ] T5.1 Blockwise scale distillation per layer (sequential)
+- [ ] T5.2 Re-add MTP head (ternary) + speculative decoding bench
+- [ ] T5.3 Context scaling: 128k ctx VRAM/speed; KV quant (Q4 KV) test
+- [ ] T5.4 1-bit variant for comparison (same pipeline, 1-bit codes)
+- [ ] T5.5 Publish weights + fork diff + writeup (Apache-2.0)
