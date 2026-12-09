@@ -19,6 +19,11 @@ the gate for moving on.
 - [~] T0.9 Build upstream llama.cpp CUDA locally (background; for T1)
 
 **Exit criterion:** user picks an option from the FEASIBILITY gate (A–E).
+✅ **Decision (2026-12-09): measure engram first, then PTQ ternary with
+engram dropped.** API teacher approved in principle if cheap
+(`docs/API_TEACHER.md`: traces ≈ $0.25 at OpenRouter list prices;
+top-64 logprob distillation is not purchasable via API at any price;
+spend cap $5, re-confirm before any API calls).
 
 ## Phase 1 — Baselines & the engram question
 
