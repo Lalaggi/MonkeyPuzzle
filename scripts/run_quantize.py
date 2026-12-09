@@ -44,15 +44,15 @@ def main():
     q = StreamQuantizer(args.checkpoint, device="cuda", dtype=torch.bfloat16)
     t0 = time.time()
     try:
-        states, inps, batches = q.quantize(
+        n_done, inps, calib_ids, ranges = q.quantize(
             calib, args.out, batch=args.batch, damp=args.damp,
             stop_after=args.stop_after, resume=not args.no_resume)
     except KeyboardInterrupt as e:
         print(f"stopped: {e} (layers so far saved; rerun to resume)")
         raise SystemExit(1)
-    print(f"decoder layers done in {time.time() - t0:.0f}s")
+    print(f"decoder layers done in {time.time() - t0:.0f}s ({n_done} tensors)")
     if args.stop_after is None:
-        q.quantize_endpoints(inps, batches, args.out, damp=args.damp)
+        q.quantize_endpoints(inps, calib_ids, ranges, args.out, damp=args.damp)
         print(f"endpoints done; total {time.time() - t0:.0f}s -> {args.out}")
 
 

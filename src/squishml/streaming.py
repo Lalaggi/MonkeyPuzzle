@@ -6,7 +6,11 @@ time on the GPU (a real layer is ~0.8B expert params ~1.6 GB BF16),
 captures calibration activations through the already-quantized
 prefix, GPTQ-rounds that layer's groups in data-flow order, saves the
 ternary state for the layer, and unloads it. Activation tensors
-between layers live on CPU ([blocks, 2048, hc*hidden] BF16).
+between layers live in one preallocated CPU tensor
+([blocks, 2048, hc*hidden] BF16, ~4.3 GB for 128 blocks) and expert
+Hessians in two preallocated CPU tensors reused every layer — no
+per-layer accumulation of codes or activations in RAM (an earlier
+version retained every layer's codes in a dict and swap-thrashed).
 
 Reference function = BF16 checkpoint *with* PLE enabled (Option F:
 engram kept, streamed from SSD at inference). The PLE table itself is
@@ -17,26 +21,18 @@ precomputed shard-by-shard (squishml.ple) and the live PLE layer math
 Routed experts in transformers are fused 3D Parameters
 (`mlp.experts.gate_up_proj` [E, 2*I, H], `down_proj` [E, H, I]), not
 nn.Linears, so expert Hessian capture is custom: an instrumented
-Experts.forward accumulates per-expert input second moments on CPU
-while returning the exact original output.
+Experts.forward accumulates per-expert input second moments into the
+preallocated tensors while returning the exact original output.
 """
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import gc
 import json
 import math
 import time
 from pathlib import Path
-
-
-@contextlib.contextmanager
-def _default_dtype(dtype):
-    old = torch.get_default_dtype()
-    torch.set_default_dtype(dtype)
-    try:
-        yield
-    finally:
-        torch.set_default_dtype(old)
 
 import torch
 from safetensors import safe_open
@@ -50,12 +46,28 @@ from .ple import gather_embeddings, ngram_row_ids
 
 TEXT_PREFIX = "model.language_model."
 
-# Modules kept precise (never ternary) -- relative names inside a decoder layer.
 KEEP_PATTERNS = (
     "linear_attn.in_proj_a", "linear_attn.in_proj_b",
     "self_attn.indexer.", "mlp.gate", "mlp.shared_expert_gate",
     "attn_hyper_connection.", "mlp_hyper_connection.", "ple.",
 )
+
+_LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
+
+
+def _trim():
+    gc.collect()
+    _LIBC.malloc_trim(0)
+
+
+@contextlib.contextmanager
+def _default_dtype(dtype):
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(old)
 
 
 def is_keep(rel_name: str) -> bool:
@@ -88,27 +100,6 @@ class Checkpoint:
         return [n for n in self.weight_map if n.startswith(prefix)]
 
 
-class _CurrentEmb(torch.nn.Module):
-    """Stand-in for the n-gram Embedding table during layer-1 capture.
-
-    NGramEmbedding.forward computes row ids itself, then calls
-    `self.ngram_embedding(ids)`; we return the precomputed embeddings
-    for the current batch instead of gathering from a 41 GB table.
-    """
-
-    def __init__(self, device):
-        super().__init__()
-        self.weight = torch.nn.Parameter(torch.empty(0, device=device), requires_grad=False)
-        self.current: torch.Tensor | None = None  # [B, S, ple_embed_dim]
-
-    def forward(self, ids):
-        emb = self.current
-        if emb is None:
-            raise RuntimeError("PLE current embeddings not set for this batch")
-        # NGramEmbedding.forward flattens the last two dims; return [B, S, H, D]
-        return emb.view(*ids.shape, emb.shape[-1] // ids.shape[-1]).to(device=ids.device)
-
-
 class DictCheckpoint:
     """In-memory checkpoint with the Checkpoint interface (tiny tests)."""
 
@@ -121,6 +112,21 @@ class DictCheckpoint:
 
     def names(self, prefix: str) -> list[str]:
         return [n for n in self.sd if n.startswith(prefix)]
+
+
+class _CurrentEmb(torch.nn.Module):
+    """Stand-in for the n-gram Embedding table during layer-1 capture."""
+
+    def __init__(self, device):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.empty(0, device=device), requires_grad=False)
+        self.current: torch.Tensor | None = None
+
+    def forward(self, ids):
+        emb = self.current
+        if emb is None:
+            raise RuntimeError("PLE current embeddings not set for this batch")
+        return emb.view(*ids.shape, emb.shape[-1] // ids.shape[-1]).to(device=ids.device)
 
 
 class StreamQuantizer:
@@ -140,27 +146,28 @@ class StreamQuantizer:
         self.hidden = self.tc.hidden_size
         self.hc = self.tc.hc_count
         self.ple_layer = (self.tc.ple_layer_ids[0] - 1) if self.tc.ple_layer_ids else None
-        # rotation geometry from the widths we will rotate
         widths = {self.hidden, 2 * self.hidden, self.tc.moe_intermediate_size,
                   self.tc.linear_num_value_heads * self.tc.linear_value_head_dim}
         geo = derive_geometry(sorted(widths), self.hidden)
         self.geometry = geo
         self.signs = make_signs(geo)
         log(f"geometry: widths={geo.widths} block={geo.block} group={geo.group}")
-        # rotary module (no weights; computed buffers)
         from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeTextRotaryEmbedding
         self.rotary = Qwen4MoeTextRotaryEmbedding(self.tc).to(self.device, self.dtype)
         self.rotary.eval()
         self._kwargs_cache: dict = {}
-        self._ple_emb: torch.Tensor | None = None  # CPU [n_blocks, S, ple_dim]
+        self._ple_emb: torch.Tensor | None = None
+        self._ple_current: _CurrentEmb | None = None
+        # preallocated expert Hessian buffers (allocated in quantize())
+        self._h_gu: torch.Tensor | None = None
+        self._h_gu_counts: torch.Tensor | None = None
+        self._h_down: torch.Tensor | None = None
+        self._h_down_counts: torch.Tensor | None = None
 
     # -- checkpoint -> module loading ------------------------------------
     def _load_into(self, module: torch.nn.Module, prefix: str, skip=()):
-        """Copy checkpoint tensors into a meta-built module (by name)."""
         missing = []
-        params = dict(module.named_parameters())
-        buffers = dict(module.named_buffers())
-        for name, tensor in list(params.items()) + list(buffers.items()):
+        for name, cur in list(module.named_parameters()) + list(module.named_buffers()):
             full = prefix + name
             if any(full.startswith(s) for s in skip):
                 continue
@@ -169,34 +176,63 @@ class StreamQuantizer:
                 continue
             with torch.no_grad():
                 src = self.ckpt.get(full)
-                cur = params.get(name, buffers.get(name))
-                cur.data = src.to(device=self.device, dtype=cur.dtype if cur.dtype != torch.int64 else src.dtype)
+                new = src.to(device=self.device,
+                             dtype=cur.dtype if cur.dtype != torch.int64 else src.dtype)
+                try:
+                    cur.data = new
+                except RuntimeError:
+                    # meta tensors reject set_data for some dtypes: replace in-place in the module dicts
+                    parts = name.split(".")
+                    parent = module
+                    for part in parts[:-1]:
+                        parent = parent._modules[part]
+                    if parts[-1] in parent._parameters:
+                        parent._parameters[parts[-1]] = torch.nn.Parameter(
+                            new, requires_grad=cur.requires_grad)
+                    else:
+                        parent._buffers[parts[-1]] = new
         return missing
 
     def load_layer(self, li: int) -> torch.nn.Module:
         from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeTextDecoderLayer
-        with _default_dtype(self.dtype):
-            layer = Qwen4MoeTextDecoderLayer(self.tc, li)
         prefix = f"{TEXT_PREFIX}layers.{li}."
-        skip = ()
-        if li == self.ple_layer:
-            # never materialize the n-gram table; replaced below by _CurrentEmb
-            skip = (prefix + "ple.ple_embedding.ngram_embedding",)
-        missing = self._load_into(layer, prefix, skip=skip)
-        # buffers created on meta (e.g. rotary inv_freq inside attn) need real values
+        is_ple = li == self.ple_layer
+        tc_layer = self.tc
+        if is_ple:
+            # Build without PLE first: constructing the real PLE module would
+            # allocate the 160M-row n-gram table (41 GB) on CPU.
+            import copy
+            tc_layer = copy.copy(self.tc)
+            tc_layer.ple_layer_ids = []
+        with _default_dtype(self.dtype):
+            layer = Qwen4MoeTextDecoderLayer(tc_layer, li)
+        missing = self._load_into(layer, prefix, skip=(prefix + "ple.",) if is_ple else ())
         still_meta = [n for n, t in list(layer.named_parameters()) + list(layer.named_buffers())
                       if t.device.type == "meta"]
         if still_meta:
             raise RuntimeError(f"layer {li}: {len(still_meta)} tensors left on meta, e.g. {still_meta[:4]}")
         if missing:
-            self.log(f"  layer {li}: checkpoint-missing (kept meta/zero): {missing[:4]}")
+            self.log(f"  layer {li}: checkpoint-missing (kept init): {missing[:4]}")
+        if is_ple:
+            from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeTextPLELayer
+            with torch.device("meta"), _default_dtype(self.dtype):
+                ple = Qwen4MoeTextPLELayer(self.tc, li, 0)
+            self._load_into(ple, prefix + "ple.",
+                            skip=(prefix + "ple.ple_embedding.ngram_embedding",))
+            cur = _CurrentEmb(self.device)
+            ple.ple_embedding.ngram_embedding = cur
+            self._ple_current = cur
+            still = [n for n, t in list(ple.named_parameters()) + list(ple.named_buffers())
+                     if t.device.type == "meta"]
+            if still:
+                raise RuntimeError(f"PLE module: {len(still)} meta tensors left, e.g. {still[:4]}")
+            ple.eval()
+            for p in ple.parameters():
+                p.requires_grad_(False)
+            layer.ple = ple
         layer.eval()
         for p in layer.parameters():
             p.requires_grad_(False)
-        if li == self.ple_layer:
-            cur = _CurrentEmb(self.device)
-            layer.ple.ple_embedding.ngram_embedding = cur
-            self._ple_current = cur
         return layer.to(self.device)
 
     def load_final_mixer(self):
@@ -239,13 +275,12 @@ class StreamQuantizer:
 
     # -- PLE embeddings ------------------------------------------------------
     def precompute_ple_embeddings(self, calib_ids: torch.Tensor):
-        """[n_blocks, S, ple_embed_dim] CPU bf16 for all calibration tokens."""
         row_ids = ngram_row_ids(calib_ids, self.tc, ple_layer_index=0)
         prefix = f"{TEXT_PREFIX}layers.{self.ple_layer}.ple.ple_embedding.ngram_embedding."
         shard_names = sorted(
             (n for n in self.ckpt.weight_map if n.startswith(prefix) and ".shard_" in n),
             key=lambda n: int(n.rpartition("shard_")[2].partition(".")[0]))
-        if not shard_names:  # single-table checkpoint (tiny tests)
+        if not shard_names:
             shard_names = [prefix + "weight"]
         rows_per_shard = self.ckpt.get(shard_names[0]).shape[0]
         self.log(f"PLE: {len(shard_names)} shards x {rows_per_shard} rows; "
@@ -253,23 +288,21 @@ class StreamQuantizer:
         emb = gather_embeddings(row_ids, lambda s: self.ckpt.get(shard_names[s]),
                                 rows_per_shard, device="cpu")
         self._ple_emb = emb.to(torch.bfloat16)
+        del emb, row_ids
+        _trim()
         return self._ple_emb
 
     # -- MoE capture ---------------------------------------------------------
-    def _capture_experts(self, experts, h_gu: dict, h_down: dict, batch_tokens: int):
-        """Instrument Experts.forward to accumulate per-expert Hessians on CPU.
-
-        Returns a restore callable. h_gu[e] accumulates sum of x x^T (fp32 CPU),
-        h_down[e] accumulates sum of act(gate)*up outer products.
-        """
+    def _capture_experts(self, experts, h_gu, h_gu_counts, h_down, h_down_counts):
+        """Instrument Experts.forward to accumulate per-expert Hessians into
+        the preallocated CPU tensors while returning the exact output."""
         orig_forward = experts.forward
-        device = self.device
 
         def forward(hidden_states, top_k_index, top_k_weights):
             final = torch.zeros_like(hidden_states)
             with torch.no_grad():
-                expert_mask = torch.nn.functional.one_hot(top_k_index, num_experts_plus_one(experts))
-                expert_mask = expert_mask.permute(2, 1, 0)
+                expert_mask = torch.nn.functional.one_hot(
+                    top_k_index, experts.num_experts + 1).permute(2, 1, 0)
                 expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero()
             for expert_idx in expert_hit:
                 e = int(expert_idx[0])
@@ -279,18 +312,14 @@ class StreamQuantizer:
                 x = hidden_states[token_idx]
                 with torch.no_grad():
                     hf = x.float()
-                    if e not in h_gu:
-                        h_gu[e] = [torch.zeros((x.shape[1], x.shape[1])), 0]
-                    h_gu[e][0] += (hf.T @ hf).cpu()
-                    h_gu[e][1] += x.shape[0]
+                    h_gu[e] += (hf.T @ hf).cpu()
+                    h_gu_counts[e] += x.shape[0]
                 gate, up = torch.nn.functional.linear(x, experts.gate_up_proj[e]).chunk(2, dim=-1)
                 act = experts.act_fn(gate) * up
                 with torch.no_grad():
                     af = act.float()
-                    if e not in h_down:
-                        h_down[e] = [torch.zeros((act.shape[1], act.shape[1])), 0]
-                    h_down[e][0] += (af.T @ af).cpu()
-                    h_down[e][1] += act.shape[0]
+                    h_down[e] += (af.T @ af).cpu()
+                    h_down_counts[e] += act.shape[0]
                 cur = torch.nn.functional.linear(act, experts.down_proj[e])
                 cur = cur * top_k_weights[token_idx, top_k_pos, None]
                 final.index_add_(0, token_idx, cur.to(final.dtype))
@@ -301,8 +330,6 @@ class StreamQuantizer:
 
     # -- planning --------------------------------------------------------------
     def layer_groups(self, li: int):
-        """Ordered GPTQ groups of relative Linear names (shared expert included;
-        routed experts handled as fused tensors, listed separately)."""
         kind = self.tc.layer_types[li]
         if kind == "linear_attention":
             attn1 = ["linear_attn.in_proj_qkv", "linear_attn.in_proj_z"]
@@ -322,33 +349,44 @@ class StreamQuantizer:
         out_dir = Path(out_dir)
         (out_dir / "layers").mkdir(parents=True, exist_ok=True)
         n_blocks, seq = calib_ids.shape
-        batches = [calib_ids[i:i + batch] for i in range(0, n_blocks, batch)]
+        ranges = [(i, min(i + batch, n_blocks)) for i in range(0, n_blocks, batch)]
+        # single preallocated activation tensor [n_blocks, seq, hc*hidden]
+        inps = torch.empty(n_blocks, seq, self.hc * self.hidden, dtype=torch.bfloat16)
         embed = self.load_embed()
-        # layer-0 inputs: embedded, repeated over hyper-connection streams
-        inps = [(embed[b.to(self.device)].repeat(1, 1, self.hc).cpu()) for b in batches]
+        for lo, hi in ranges:
+            inps[lo:hi] = embed[calib_ids[lo:hi].to(self.device)].repeat(1, 1, self.hc).cpu()
         del embed
+        _trim()
         if self.ple_layer is not None:
             self.precompute_ple_embeddings(calib_ids)
-        states: dict[str, TernaryTensor] = {}
+        E, H, I = self.tc.num_experts, self.hidden, self.tc.moe_intermediate_size
+        self._h_gu = torch.zeros(E, H, H, dtype=torch.float32)
+        self._h_gu_counts = torch.zeros(E, dtype=torch.int64)
+        self._h_down = torch.zeros(E, I, I, dtype=torch.float32)
+        self._h_down_counts = torch.zeros(E, dtype=torch.int64)
+        n_done = 0
         for li in range(self.n_layers):
             t0 = time.time()
             save_path = out_dir / "layers" / f"{li:04d}.safetensors"
             if resume and save_path.exists():
                 from openbonsai.formats.state import load_state
                 st = load_state(save_path)
-                states.update(st.tensors)
-                # re-apply quantized weights is unnecessary if we reload the
-                # BF16 layer below and replace with dequantized values:
+                n_done += len(st.tensors)
                 layer = self.load_layer(li)
                 self._apply_state(layer, li, st.tensors)
-                inps = self._forward_all(layer, inps, batches, li)
+                del st
+                _trim()
+                inps = self._forward_all(layer, inps, calib_ids, ranges, li)
                 del layer
                 torch.cuda.empty_cache()
+                _trim()
                 self.log(f"layer {li}: resumed from {save_path.name}")
                 continue
             layer = self.load_layer(li)
-            result, report = self._quantize_layer(layer, li, inps, batches, damp=damp, impl=impl)
-            tensors = {k: v for k, v in result.items()}
+            result, report = self._quantize_layer(
+                layer, li, inps, calib_ids, ranges, damp=damp, impl=impl)
+            tensors = result
+            n_done += len(tensors)
             report_path = out_dir / "layers" / f"{li:04d}.report.json"
             report_path.write_text(json.dumps(
                 {"layer": li, "seconds": time.time() - t0, **report}, indent=2))
@@ -359,15 +397,16 @@ class StreamQuantizer:
                               self.geometry.block, self.geometry.group,
                               {"stage": "streaming-gptq", "layer": li})
             save_state(save_path, st)
-            states.update(tensors)
-            inps = self._forward_all(layer, inps, batches, li)
+            del st, tensors
+            _trim()
+            inps = self._forward_all(layer, inps, calib_ids, ranges, li)
             del layer
             torch.cuda.empty_cache()
-            self.log(f"layer {li} done in {time.time() - t0:.1f}s "
-                     f"({len(tensors)} tensors)")
+            _trim()
+            self.log(f"layer {li} done in {time.time() - t0:.1f}s")
             if stop_after is not None and li >= stop_after:
                 raise KeyboardInterrupt(f"stopped after layer {li}")
-        return states, inps, batches
+        return n_done, inps, calib_ids, ranges
 
     def _apply_state(self, layer, li, tensors):
         from openbonsai.core.ternary import dense_weight
@@ -387,19 +426,22 @@ class StreamQuantizer:
                     w.view(e_count, h, i).to(layer.mlp.experts.down_proj.dtype))
             else:
                 mods[rel].weight.data.copy_(w.to(mods[rel].weight.dtype))
+            del w
 
-    def _forward_all(self, layer, inps, batches, li):
+    def _forward_all(self, layer, inps, calib_ids, ranges, li):
+        out = torch.empty_like(inps)
+        for lo, hi in ranges:
+            if li == self.ple_layer:
+                self._ple_current.current = self._ple_emb[lo:hi].to(self.device)
+            out[lo:hi] = self.layer_forward(
+                layer, inps[lo:hi].to(self.device), calib_ids[lo:hi]).cpu()
         if li == self.ple_layer:
-            outs = []
-            for bi, (x, b) in enumerate(zip(inps, batches)):
-                self._ple_current.current = self._ple_emb[bi * b.shape[0]:(bi + 1) * b.shape[0]].to(self.device)
-                outs.append(self.layer_forward(layer, x.to(self.device), b).cpu())
             self._ple_current.current = None
-            return outs
-        return [self.layer_forward(layer, x.to(self.device), b).cpu()
-                for x, b in zip(inps, batches)]
+        del inps
+        _trim()
+        return out
 
-    def _quantize_layer(self, layer, li, inps, batches, *, damp, impl):
+    def _quantize_layer(self, layer, li, inps, calib_ids, ranges, *, damp, impl):
         mods = {n: m for n, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
         out: dict[str, TernaryTensor] = {}
         report: dict = {"stats": {}, "expert_tokens": {}, "identity_fallbacks": 0}
@@ -416,26 +458,24 @@ class StreamQuantizer:
             restore = None
             is_moe_gu = gi == 2
             is_moe_down = gi == 3
-            h_gu: dict = {}
-            h_down: dict = {}
             if is_moe_gu or is_moe_down:
-                restore = self._capture_experts(layer.mlp.experts, h_gu, h_down, 0)
+                self._h_gu.zero_(); self._h_gu_counts.zero_()
+                self._h_down.zero_(); self._h_down_counts.zero_()
+                restore = self._capture_experts(
+                    layer.mlp.experts, self._h_gu, self._h_gu_counts,
+                    self._h_down, self._h_down_counts)
             try:
+                for lo, hi in ranges:
+                    if li == self.ple_layer:
+                        self._ple_current.current = self._ple_emb[lo:hi].to(self.device)
+                    self.layer_forward(layer, inps[lo:hi].to(self.device), calib_ids[lo:hi])
                 if li == self.ple_layer:
-                    for bi, (x, b) in enumerate(zip(inps, batches)):
-                        self._ple_current.current = self._ple_emb[
-                            bi * b.shape[0]:(bi + 1) * b.shape[0]].to(self.device)
-                        self.layer_forward(layer, x.to(self.device), b)
                     self._ple_current.current = None
-                else:
-                    for x, b in zip(inps, batches):
-                        self.layer_forward(layer, x.to(self.device), b)
             finally:
                 for hd in handles:
                     hd.remove()
                 if restore is not None:
                     restore()
-            # quantize the group's Linears
             for n in group_names:
                 lin = mods[n]
                 h_mean = hs[n].mean().to(self.device)
@@ -445,116 +485,99 @@ class StreamQuantizer:
                 lin.weight.data.copy_(w_new.to(lin.weight.dtype))
                 out[f"layers.{li}.{n}"] = TernaryTensor(codes.cpu(), scales.cpu())
                 report["stats"][n] = {k: float(v) for k, v in stats.items()}
-                del h_mean, w_new
-            # quantize fused experts for MoE groups
+                del h_mean, w_new, codes, scales
             if is_moe_gu:
                 experts = layer.mlp.experts
-                all_codes, all_scales = [], []
-                rels, hrels = [], []
+                all_codes, all_scales, rels, hrels = [], [], [], []
                 for e in range(experts.num_experts):
-                    h_sum, cnt = h_gu.get(e, (None, 0))
+                    cnt = int(self._h_gu_counts[e])
                     w = experts.gate_up_proj[e]
                     if cnt == 0:
-                        # no calibration tokens routed: fall back to identity Hessian
                         h_mean = torch.eye(w.shape[1], device=self.device)
                         report["identity_fallbacks"] += 1
                     else:
-                        h_mean = (h_sum / cnt).to(self.device)
+                        h_mean = (self._h_gu[e] / cnt).to(self.device)
                     codes, scales, w_new, st = quantize_linear(
                         w, h_mean, self.signs[w.shape[1]], self.geometry.block,
                         group=self.geometry.group, damp=damp, impl=impl)
                     experts.gate_up_proj.data[e].copy_(w_new.to(w.dtype))
                     all_codes.append(codes.cpu()); all_scales.append(scales.cpu())
                     rels.append(float(st["rel_mse"])); hrels.append(float(st["h_rel_err"]))
-                    del h_mean, w_new
+                    del h_mean, w_new, codes, scales
                 out[f"layers.{li}.mlp.experts.gate_up_proj"] = TernaryTensor(
                     torch.cat(all_codes, 0), torch.cat(all_scales, 0))
                 del all_codes, all_scales
                 report["stats"]["mlp.experts.gate_up_proj"] = {
                     "rel_mse_mean": sum(rels) / len(rels), "h_rel_err_mean": sum(hrels) / len(hrels)}
-                cnts = [h_gu.get(e, (None, 0))[1] for e in range(experts.num_experts)]
+                cnts = self._h_gu_counts.tolist()
                 report["expert_tokens"]["gate_up"] = {
-                    "min": min(cnts), "max": max(cnts),
-                    "zeros": sum(1 for c in cnts if c == 0)}
+                    "min": min(cnts), "max": max(cnts), "zeros": sum(1 for c in cnts if c == 0)}
             if is_moe_down:
                 experts = layer.mlp.experts
-                all_codes, all_scales = [], []
-                rels, hrels = [], []
+                all_codes, all_scales, rels, hrels = [], [], [], []
                 for e in range(experts.num_experts):
-                    h_sum, cnt = h_down.get(e, (None, 0))
+                    cnt = int(self._h_down_counts[e])
                     w = experts.down_proj[e]
                     if cnt == 0:
                         h_mean = torch.eye(w.shape[1], device=self.device)
                         report["identity_fallbacks"] += 1
                     else:
-                        h_mean = (h_sum / cnt).to(self.device)
+                        h_mean = (self._h_down[e] / cnt).to(self.device)
                     codes, scales, w_new, st = quantize_linear(
                         w, h_mean, self.signs[w.shape[1]], self.geometry.block,
                         group=self.geometry.group, damp=damp, impl=impl)
                     experts.down_proj.data[e].copy_(w_new.to(w.dtype))
                     all_codes.append(codes.cpu()); all_scales.append(scales.cpu())
                     rels.append(float(st["rel_mse"])); hrels.append(float(st["h_rel_err"]))
-                    del h_mean, w_new
+                    del h_mean, w_new, codes, scales
                 out[f"layers.{li}.mlp.experts.down_proj"] = TernaryTensor(
                     torch.cat(all_codes, 0), torch.cat(all_scales, 0))
                 del all_codes, all_scales
                 report["stats"]["mlp.experts.down_proj"] = {
                     "rel_mse_mean": sum(rels) / len(rels), "h_rel_err_mean": sum(hrels) / len(hrels)}
-                cnts = [h_down.get(e, (None, 0))[1] for e in range(experts.num_experts)]
+                cnts = self._h_down_counts.tolist()
                 report["expert_tokens"]["down"] = {
-                    "min": min(cnts), "max": max(cnts),
-                    "zeros": sum(1 for c in cnts if c == 0)}
-            del h_gu, h_down, hs
+                    "min": min(cnts), "max": max(cnts), "zeros": sum(1 for c in cnts if c == 0)}
+            del hs
             torch.cuda.empty_cache()
+            _trim()
         return out, report
 
-
-def num_experts_plus_one(experts) -> int:
-    return experts.num_experts + 1
-
-
-# -- endpoints (added to StreamQuantizer) -----------------------------------
-def _quantize_endpoints(self, inps, batches, out_dir, *, damp=0.01, impl="fwht"):
-    """Ternary lm_head (GPTQ on final-mixer outputs) and token embedding
-    (GPTQ with diag(gain^2) Hessian from layer 0's first hyper-connection
-    norm, averaged over hyper-connection groups). Saves
-    endpoints/state.safetensors; returns the state."""
-    from openbonsai.formats.state import save_state as _save_state
-    mixer = self.load_final_mixer()
-    h_head = torch.zeros((self.hidden, self.hidden), dtype=torch.float32, device=self.device)
-    count = 0
-    with torch.no_grad():
-        for x, b in zip(inps, batches):
-            hn = mixer(x.to(self.device)).float().reshape(-1, self.hidden)
+    @torch.no_grad()
+    def quantize_endpoints(self, inps, calib_ids, ranges, out_dir, *,
+                           damp: float = 0.01, impl: str = "fwht"):
+        mixer = self.load_final_mixer()
+        h_head = torch.zeros((self.hidden, self.hidden), dtype=torch.float32, device=self.device)
+        count = 0
+        for lo, hi in ranges:
+            hn = mixer(inps[lo:hi].to(self.device)).float().reshape(-1, self.hidden)
             h_head += hn.T @ hn
             count += hn.shape[0]
-    h_head /= max(count, 1)
-    del mixer
-    torch.cuda.empty_cache()
-    head_w = self.ckpt.get("lm_head.weight")
-    codes_h, scales_h, _ = quantize_rows(
-        head_w, h_head, self.signs[self.hidden], self.geometry.block,
-        group=self.geometry.group, damp=damp, impl=impl)
-    del head_w, h_head
-    # embedding gain: layer0 attn hc_norm weight [hc*hidden], zero-centered
-    w0 = self.ckpt.get(f"{TEXT_PREFIX}layers.0.attn_hyper_connection.hc_norm.weight").float()
-    gain = (1.0 + w0.view(self.hc, self.hidden).mean(0)).to(self.device)
-    h_emb = torch.diag(gain * gain)
-    emb_w = self.ckpt.get(TEXT_PREFIX + "embed_tokens.weight")
-    codes_e, scales_e, _ = quantize_rows(
-        emb_w, h_emb, self.signs[self.hidden], self.geometry.block,
-        group=self.geometry.group, damp=damp, impl=impl)
-    tensors = {
-        "lm_head": TernaryTensor(codes_h, scales_h),
-        "embed_tokens": TernaryTensor(codes_e, scales_e),
-    }
-    st = TernaryState(tensors, {self.hidden: self.signs[self.hidden]},
-                      self.geometry.block, self.geometry.group,
-                      {"stage": "streaming-endpoints"})
-    out_dir = Path(out_dir)
-    (out_dir / "endpoints").mkdir(parents=True, exist_ok=True)
-    _save_state(out_dir / "endpoints" / "state.safetensors", st)
-    return st
-
-
-StreamQuantizer.quantize_endpoints = _quantize_endpoints
+        h_head /= max(count, 1)
+        del mixer
+        torch.cuda.empty_cache()
+        head_w = self.ckpt.get("lm_head.weight")
+        codes_h, scales_h, _ = quantize_rows(
+            head_w, h_head, self.signs[self.hidden], self.geometry.block,
+            group=self.geometry.group, damp=damp, impl=impl)
+        del head_w, h_head
+        w0 = self.ckpt.get(f"{TEXT_PREFIX}layers.0.attn_hyper_connection.hc_norm.weight").float()
+        gain = (1.0 + w0.view(self.hc, self.hidden).mean(0)).to(self.device)
+        h_emb = torch.diag(gain * gain)
+        emb_w = self.ckpt.get(TEXT_PREFIX + "embed_tokens.weight")
+        codes_e, scales_e, _ = quantize_rows(
+            emb_w, h_emb, self.signs[self.hidden], self.geometry.block,
+            group=self.geometry.group, damp=damp, impl=impl)
+        del emb_w, h_emb, w0, gain
+        tensors = {
+            "lm_head": TernaryTensor(codes_h, scales_h),
+            "embed_tokens": TernaryTensor(codes_e, scales_e),
+        }
+        st = TernaryState(tensors, {self.hidden: self.signs[self.hidden]},
+                          self.geometry.block, self.geometry.group,
+                          {"stage": "streaming-endpoints"})
+        out_dir = Path(out_dir)
+        (out_dir / "endpoints").mkdir(parents=True, exist_ok=True)
+        save_state(out_dir / "endpoints" / "state.safetensors", st)
+        _trim()
+        return st
