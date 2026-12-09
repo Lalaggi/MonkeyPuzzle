@@ -37,26 +37,21 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "data/calib_v2.npy"))
     args = ap.parse_args()
 
-    import jinja2
-    from gguf import GGUFReader
     from tokenizers import Tokenizer
 
-    with GGUFReader(args.reference) as r:
-        template = r.fields["tokenizer.chat_template"].contents()
-    env = jinja2.Environment()
-    tmpl = env.from_string(template)
-
     def render(rec: dict) -> str:
-        messages = [
-            {"role": "system", "content": "You are a helpful assistant"},
-            {"role": "user", "content": rec["prompt"]},
-        ]
-        assistant = {"role": "assistant", "content": rec["completion"]}
-        if rec.get("reasoning"):
-            assistant["reasoning_content"] = rec["reasoning"]
-        messages.append(assistant)
-        return tmpl.render(messages=messages, add_generation_prompt=False,
-                           tools=None, tokenize=False)
+        # Direct rendering of the Qwen4 GGUF chat template for our fixed
+        # system/user/assistant shape (the template uses llama.cpp Jinja
+        # extensions plain Jinja2 cannot parse):
+        #   <|im_start|>{role}\n{content}<|im_end|>\n
+        #   assistant: <|im_start|>assistant\n<think>{reasoning}</think>{content}<|im_end|>\n
+        reasoning = (rec.get("reasoning") or "").strip()
+        content = (rec["completion"] or "").strip()
+        return (
+            "<|im_start|>system\nYou are a helpful assistant<|im_end|>\n"
+            f"<|im_start|>user\n{rec['prompt']}<|im_end|>\n"
+            f"<|im_start|>assistant\n<think>{reasoning}</think>{content}<|im_end|>\n"
+        )
 
     tok = Tokenizer.from_file(
         str(ROOT / "models/hf/Qwen4-35B-A3B/tokenizer-compat/tokenizer.json"))

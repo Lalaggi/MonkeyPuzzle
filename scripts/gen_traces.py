@@ -155,7 +155,9 @@ def main():
             return ("err", item, str(e), est)
         usage = resp.get("usage") or {}
         pt, ct = usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
-        actual = pt * PRICE_PROMPT + ct * PRICE_COMPLETION
+        # prefer the API-reported cost when present (observed ~2x list-price
+        # estimate on this route); fall back to list-price arithmetic
+        actual = usage.get("cost") or (pt * PRICE_PROMPT + ct * PRICE_COMPLETION)
         guard.refund(est, actual)
         msg = (resp.get("choices") or [{}])[0].get("message") or {}
         rec = {
