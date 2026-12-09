@@ -112,9 +112,16 @@ CUDA decode speed sane (≥ ~50% of the Q8_0 GGUF speed at tg).
 **Exit criteria:** G1–G6 report published in `docs/RESULTS.md`, honestly,
 including where it loses to UD-IQ2_XS/Q4 quants. ✅ v1 numbers recorded.
 
-## Phase 5 — Stretch (only if Phase 4 measurements justify it)
+## Phase 5 — Quality recovery
 
-- [ ] T5.1 Blockwise scale distillation per layer (sequential)
+- [x] T5.0 Traces recalibration rerun (v2): API teacher traces (2,374
+      prompts, $0.39), calib 96 WikiText + 160 trace blocks, full GPTQ
+      rerun + export + measure. GSM8K-50 9/50 → 20/50 (normalized);
+      PPL 10.81 → 11.48. See docs/RESULTS.md.
+- [ ] T5.1 Blockwise scale distillation per layer (sequential):
+      codes frozen, train group scales (+precise smalls) per layer vs
+      local BF16 teacher layer outputs on quantized-prefix inputs.
+      Teacher is local BF16 (no API activations); inputs from calib v2.
 - [ ] T5.2 Re-add MTP head (ternary) + speculative decoding bench
 - [ ] T5.3 Context scaling: 128k ctx VRAM/speed; KV quant (Q4 KV) test
 - [ ] T5.4 1-bit variant for comparison (same pipeline, 1-bit codes)

@@ -112,6 +112,41 @@ shows the same pattern). v1 is a coherent, fast chat model with weak
 multi-step reasoning — not yet useful for the agentic coding the base
 model is built for.
 
+## Phase 5a — Traces recalibration, MonkeyPuzzle v2 (2026-12-09)
+
+Calibration v2 (`data/calib_v2.npy`, 256 blocks = 96 WikiText + 160 traces;
+traces generated via OpenRouter `qwen/qwen4-35b-a3b` teacher, 2,374 prompts
+from GSM8K/MATH/MBPP/UltraChat train splits, **$0.39 total API cost**).
+Full GPTQ rerun (8093s in v1; v2 similar with resume after a reboot at
+layer 25/40). Expert identity-Hessian fallbacks: **642 (v1) → 54 (v2)**.
+
+| Metric | v1 (WikiText-only) | v2 (traces) | UD-IQ2_XS |
+|---|---:|---:|---:|
+| WikiText-2 PPL (8×512) | 10.81 | 11.48 | 6.69 |
+| GSM8K-50 thinking-off (float-norm.) | 9/50 (18%) | **20/50 (40%)** | ~44/50 expected |
+| pp512 / tg128 (RTX 3060) | 1326 / 80.4 t/s | 1304 / 79.5 t/s | 876 / 29.3 (partial offload) |
+| VRAM delta @8k / @32k ctx | 8474 / 9080 MiB | 8474 / 9080 MiB | does not fully fit |
+| Thinking-mode generation | loops/repeats | completes reasoning, structured answers (code still has small bugs) | clean |
+
+Artifact: `models/monkeypuzzle-v2-35b-a3b-ternary-00001-of-00002.gguf`
+(8,439,100,832 B, sha256 `f50647a3a58c60460bf21a2477a6223f268d241c655ab567276198795bb21fc1`)
++ engram part 2 (shared with v1). Export verified 1021/1021 tensors.
+
+### HumanEval-50 (thinking off, greedy, first 50 problems, executed tests)
+
+| Model | HumanEval-50 |
+|---|---:|
+| MonkeyPuzzle v1 (WikiText-only PTQ) | **0/50** |
+| MonkeyPuzzle v2 (traces PTQ) | **17/50 (34%)** |
+| UD-IQ2_XS (upstream llama.cpp, engram on) | 49/50 (98%) |
+
+Interpretation: calibration data diversity is the dominant PTQ lever
+(more than doubling GSM8K, fixing thinking loops, eliminating dead
+experts), at a small WikiText-PPL cost. Remaining gap vs BF16/IQ2 is
+the PTQ method ceiling — next lever is blockwise scale distillation
+(pinned Phase 5b), which trains scales per layer against the local
+BF16 teacher (no API activations needed).
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:
