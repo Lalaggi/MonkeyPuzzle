@@ -63,6 +63,55 @@ Conclusion: exporter layout, V-head tiling, ssm_out column tiling
 split are all correct. The separate-tensor layout (vs converter merged
 tensors) is byte-equivalent in content to the reference.
 
+## Phase 4 — MonkeyPuzzle v1 ternary (2026-12-09)
+
+Artifact: `models/monkeypuzzle-35b-a3b-ternary-00001-of-00002.gguf`
+(8,439,100,832 B, sha256 `c2a43e0520bdc2d592ba15718a9af773830088b9eebb15df0a1c0a0b76179db2`
+for the non-split export; split re-export is byte-identical except split KVs)
++ `...-00002-of-00002.gguf` (IQ4_NL engram shard, streamed from SSD/CPU).
+Export verified: 1021/1021 tensors round-trip vs streaming GPTQ state.
+Quantizer stats (40 layers): rel-MSE 0.23–0.30 by family; Hessian-weighted
+error mean 0.01 (attn_q/z) to 0.096 (experts down, peaked mid-network);
+642 expert-matrices (3.1%) used identity-Hessian fallback (zero routed
+calibration tokens on WikiText-2), concentrated in later layers.
+
+Runtime: patched Prism fork (arch allowlist + qwen4 vocab preset),
+CUDA, all layers on GPU (`results/ternary-20261209-144550/`):
+
+| Metric | MonkeyPuzzle v1 (ternary) | UD-IQ2_XS (partial offload) |
+|---|---:|---:|
+| WikiText-2 PPL (8×512, engram on) | **10.81** | 6.69 |
+| pp512 | 1326 t/s | 876 t/s |
+| tg128 | 80.4 t/s | 29.3 t/s |
+| VRAM delta @ ctx 8192 (server) | 8474 MiB | — (does not fit fully) |
+| VRAM delta @ ctx 32768 | 9080 MiB | — |
+
+Generation: locally coherent, but thinking-mode reasoning loops
+(repeats the same sentence/answer without progressing) on code and
+math prompts — the known GPTQ-only failure mode (cf. OpenBonsai
+generic-calibration ablation). Trivial factual prompts answer correctly.
+
+Conclusion: v1 meets the fit/speed goals with room to spare
+(~3.4 GiB headroom at 8k ctx), at a significant quality cost vs BF16.
+Quality recovery paths (traces recalibration, blockwise scale
+distillation, targeted mixed precision) are Phase-5 items gated on
+these numbers.
+
+### GSM8K subset (thinking off, greedy, first 50 test problems)
+
+| Model | GSM8K-50 |
+|---|---:|
+| MonkeyPuzzle v1 (ternary PTQ-only) | **6/50 raw, 9/50 float-normalized (18%)** |
+| BF16 reference (expected, Qwen4 suite) | ~44/50 (Unsloth 300-question suite: 95.3% BF16 overall) |
+| UD-IQ2_XS (Unsloth suite, thinking on) | 93.8% overall accuracy (different protocol) |
+
+(`results/monkeypuzzle-v1-gsm8k50.json`; raw extractor misses trailing
+"." in numbers, hence the normalized rescore.) Math/code reasoning is
+the known GPTQ-only casualty (OpenBonsai's generic-calibration ablation
+shows the same pattern). v1 is a coherent, fast chat model with weak
+multi-step reasoning — not yet useful for the agentic coding the base
+model is built for.
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:

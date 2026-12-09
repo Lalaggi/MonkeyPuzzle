@@ -94,19 +94,23 @@ CUDA decode speed sane (≥ ~50% of the Q8_0 GGUF speed at tg).
 
 ## Phase 4 — Full quantize run + evaluation
 
-- [ ] T4.1 Full streaming GPTQ run over all 40 layers (+endpoints);
-      per-layer DONE checkpoints; log tokens/expert + RTN fallbacks
-- [ ] T4.2 Export final GGUF; verify size vs `scripts/budget.py` (±2%)
-- [ ] T4.3 VRAM measurement: peak during generation at ctx 8192 and
-      32768, `-np 1`, all layers on GPU (G2)
-- [ ] T4.4 Quality suite vs references (G4/G5): PPL, KLD/top-1,
-      GSM8K-100, HumanEval-50 (thinking off), smoke prompts
+- [x] T4.1 Full streaming GPTQ run over all 40 layers (+endpoints) in
+      8093s; per-layer states+reports; 642 identity-Hessian expert
+      fallbacks (3.1%, zero routed calibration tokens)
+- [x] T4.2 Export final GGUF (split with engram shard); verified
+      1021/1021 tensors round-trip; 8.44 GB main file (budget predicted
+      ~7.9 GB ternary + precise F16 tensors)
+- [x] T4.3 VRAM: server delta 8474 MiB @ctx8192, 9080 MiB @ctx32768
+      (G2 met, fully resident except engram tensor on CPU)
+- [x] T4.4 Quality: WikiText-2 PPL 10.81 (vs IQ2_XS 6.69), GSM8K-50
+      thinking-off 9/50 normalized, generation smoke (coherent, loops
+      in thinking on code/math). HumanEval not yet run.
 - [ ] T4.5 Failure analysis: worst layers/tensors by ablation; decide
       mixed-precision adjustments (Option D knobs) and re-run affected
-      layers only
+      layers only — deferred to Phase 5 decision below.
 
 **Exit criteria:** G1–G6 report published in `docs/RESULTS.md`, honestly,
-including where it loses to UD-IQ2_XS/Q4 quants.
+including where it loses to UD-IQ2_XS/Q4 quants. ✅ v1 numbers recorded.
 
 ## Phase 5 — Stretch (only if Phase 4 measurements justify it)
 

@@ -314,7 +314,7 @@ class Producer:
         if spec.col_perm_precise is not None and self.mode == "precise":
             idx = torch.as_tensor(spec.col_perm_precise, dtype=torch.long)
             t = t.index_select(1, idx)
-        return t
+        return t.reshape(tuple(reversed(spec.ne)))
 
     def __call__(self, info: TensorInfo):
         spec = self._spec[info.name]
@@ -357,7 +357,7 @@ class Producer:
 
 
 def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | None,
-              block: int | None) -> list[tuple[str, str, object]]:
+              block: int | None, split_engram: bool = False) -> list[tuple[str, str, object]]:
     with GGUFReader(reference) as r:
         kv = [(k, t, v) for k, t, v in r.kv]
     out = []
@@ -400,6 +400,14 @@ def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | Non
             ("prism.hadamard.weight_names", "arr[str]", layout_.folded_names()),
             ("prism.hadamard.inverse_weight_names", "arr[str]", ["token_embd.weight"]),
             ("prism.hadamard.gdn_v_grouped", "bool", True),
+        ]
+    if split_engram:
+        # main part of a 2-part split; part 2 is the engram-only GGUF
+        # (per_layer_token_embd.weight), whose split.no/count are already 1/2.
+        out += [
+            ("split.no", "u16", 0),
+            ("split.tensors.count", "i32", len(layout_.specs) + 1),
+            ("split.count", "u16", 2),
         ]
     return out
 
@@ -446,6 +454,8 @@ def main():
     ap.add_argument("--mode", choices=["precise", "ternary"], required=True)
     ap.add_argument("--state-dir", default=None, help="streaming quantize output dir (ternary mode)")
     ap.add_argument("--verify", action="store_true", help="re-read output and compare all tensors")
+    ap.add_argument("--engram-split", action="store_true",
+                    help="declare split part 1 of 2 (engram table is part 2)")
     args = ap.parse_args()
 
     from transformers import AutoConfig
@@ -469,7 +479,8 @@ def main():
                 signs[w] = s
         print(f"ternary export: block={block}, sign widths={sorted(signs)}")
 
-    kvs = build_kvs(Path(args.reference), tc, layout_, args.mode, signs, block)
+    kvs = build_kvs(Path(args.reference), tc, layout_, args.mode, signs, block,
+                    split_engram=args.engram_split)
     ckpt = Checkpoint(args.checkpoint)
     producer = Producer(layout_, ckpt, args.mode, args.state_dir)
     result = write_gguf(args.out, kvs, infos, producer, log=print)

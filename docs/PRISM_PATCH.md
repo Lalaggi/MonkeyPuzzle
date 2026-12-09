@@ -34,6 +34,31 @@ Caveat: the loader's reserved-graph coverage check must pass with no
 MTP/nextn tensors in the file (our export omits them). This is
 verified empirically in T3.3, not assumed.
 
+## Additional patch: `qwen4` pre-tokenizer preset
+
+The fork's vocab does not know the `qwen4` pre-tokenizer type that
+Qwen4 GGUFs carry (`tokenizer.ggml.pre = "qwen4"`), and its CLI has no
+`--ple` flag yet. Two consequences for our artifact:
+
+- Engram delivery uses **split GGUF naming** instead of `--ple`:
+  `monkeypuzzle-35b-a3b-ternary-00001-of-00002.gguf` (split.no=0,
+  split.count=2, split.tensors.count=1022) +
+  `...-00002-of-00002.gguf` (the engram-only IQ4_NL shard, split.no=1).
+  Standard split loading works in both upstream and the fork.
+- Vocab patch (upstream's exact branch, `src/llama-vocab.cpp`):
+
+```cpp
+} else if (
+        tokenizer_pre == "qwen4") {
+    pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+    ignore_merges = true;
+    clean_spaces = false;
+}
+```
+
+The fork already has the `ignore_merges` machinery and the `QWEN35`
+pre-tokenizer regex, so this is the whole port.
+
 ## The patch (one line + comment)
 
 In `third_party/prism-llama/src/llama-model.cpp`, in the arch switch
