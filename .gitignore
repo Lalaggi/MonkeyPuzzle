@@ -13,3 +13,6 @@ __pycache__/
 
 # Secrets
 .env
+
+# Downloaded prompt parquets (regenerable via fetch_trace_prompts.py)
+data/prompts/
