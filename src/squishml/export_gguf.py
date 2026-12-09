@@ -404,6 +404,40 @@ def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | Non
     return out
 
 
+def verify_file(path: Path, layout_: Layout, producer: Producer, mode: str) -> dict:
+    """Re-read the written GGUF and compare every tensor against the
+    expected payload (state codes/scales for PTQ, transformed HF tensors
+    for precise). Returns a summary dict; raises on first mismatch."""
+    checked = 0
+    with GGUFReader(path) as r:
+        names = {t.name for t in r.tensors}
+        want = {s.name for s in layout_.specs}
+        if names != want:
+            raise ValueError(f"tensor set mismatch: missing={sorted(want - names)[:5]} "
+                             f"extra={sorted(names - want)[:5]}")
+        for spec in layout_.specs:
+            info = r.info(spec.name)
+            if mode == "ternary" and spec.kind.startswith("ptq"):
+                if info.gtype != GGML_PTQ1_0:
+                    raise ValueError(f"{spec.name}: type {info.gtype} != PTQ1_0")
+                codes_exp, scales_exp = producer._ptq_codes_scales(spec)
+                codes, scales = r.ptq1_0(spec.name)
+                if not (np.array_equal(codes, codes_exp) and np.array_equal(scales, scales_exp)):
+                    raise ValueError(f"{spec.name}: PTQ round-trip mismatch")
+            else:
+                t = producer._precise_array(spec)
+                got = r.array(spec.name)
+                exp = t.float().numpy()
+                if got.shape != exp.shape or not np.allclose(got, exp, rtol=0, atol=0):
+                    # F16/BF16 payloads round; compare after cast to that dtype
+                    cast = exp.astype(np.float16) if info.gtype == GGML_F16 else exp
+                    if got.shape != exp.shape or not np.array_equal(got, cast):
+                        md = float(np.abs(got - exp).max()) if got.shape == exp.shape else -1
+                        raise ValueError(f"{spec.name}: precise mismatch (maxdiff {md})")
+            checked += 1
+    return {"checked": checked, "tensors": len(layout_.specs)}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--checkpoint", required=True)
@@ -411,6 +445,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--mode", choices=["precise", "ternary"], required=True)
     ap.add_argument("--state-dir", default=None, help="streaming quantize output dir (ternary mode)")
+    ap.add_argument("--verify", action="store_true", help="re-read output and compare all tensors")
     args = ap.parse_args()
 
     from transformers import AutoConfig
@@ -439,6 +474,9 @@ def main():
     producer = Producer(layout_, ckpt, args.mode, args.state_dir)
     result = write_gguf(args.out, kvs, infos, producer, log=print)
     print("wrote", args.out, result)
+    if args.verify:
+        summary = verify_file(Path(args.out), layout_, producer, args.mode)
+        print("VERIFY OK:", summary)
 
 
 if __name__ == "__main__":
