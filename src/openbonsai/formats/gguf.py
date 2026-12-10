@@ -33,6 +33,7 @@ ALIGN = 32
 GGML_F32 = 0
 GGML_F16 = 1
 GGML_BF16 = 30
+GGML_Q4_0 = 2  # local extension (SquishML mixed-precision exports): 18 bytes per 32 weights
 FLOAT_TYPES = {GGML_F32: "<f4", GGML_F16: "<f2", GGML_BF16: "<u2"}   # numpy element of each float payload
 GGML_PTQ1_0 = ptq1_0.GGML_TYPE_PTQ1_0
 
@@ -64,6 +65,10 @@ def tensor_nbytes(gtype: int, ne) -> int:
         return 4 * n
     if gtype in (GGML_F16, GGML_BF16):
         return 2 * n
+    if gtype == GGML_Q4_0:
+        if ne[0] % 32:
+            raise GGUFError(f"Q4_0 rows must be a multiple of 32 wide, got ne {tuple(ne)}")
+        return n // 32 * 18
     raise GGUFError(f"unsupported ggml type {gtype}")
 
 

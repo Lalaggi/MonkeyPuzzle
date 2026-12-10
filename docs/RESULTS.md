@@ -185,6 +185,57 @@ Blockwise scale training is the single biggest quality lever after
 calibration data (HumanEval 17→30). Remaining gap to IQ2_XS/BF16 is
 the PTQ+scale-only ceiling (codes never move; see sensitivity study).
 
+### Sensitivity lesion study (on v3, WikiText-2 PPL, baseline 11.067)
+
+One family kept precise (F16 from BF16) at a time; ΔNLL and size cost:
+
+| Family kept precise | PPL | ΔNLL | Δsize | nats/GB |
+|---|---:|---:|---:|---:|
+| embed + head (F16) | 9.975 | −0.104 | +1.81 GB | 0.057 |
+| ssm_out (all DeltaNet) | 10.646 | −0.039 | +0.45 GB | 0.086 |
+| attn_output (all full-attn) | 10.906 | −0.015 | +0.15 GB | 0.10 |
+| experts down, layers 13–23 | 10.631 | −0.040 | +5.25 GB | 0.008 |
+
+Verdict: embed/head and ssm_out/attn_output are worth mixed precision;
+down-projections are not (too many params). v4 candidate: embed/head
+Q4_0 (+0.35 GB, capturing most of the F16 gain), ssm_out + attn_output
+F16 (+0.60 GB). Expected PPL ≈ 10.0–10.3 at ~9.4 GB file.
+
+### v4 mixed-precision candidate (2026-12-10)
+
+v3 states + embed/head Q4_0 + ssm_out/attn_output F16 (9.39 GB file):
+PPL **9.86**, GSM8K-50 **30/50 raw (34 float-normalized)**, HumanEval-50
+**31/50**, VRAM delta @8k 9209 MiB. Best candidate so far on every metric.
+
+### External advice review (2026-12-10, from another LLM)
+
+Checked against our actual pipeline:
+
+- *MoE calibration imbalance / dead experts*: **already addressed** —
+  traces cut identity fallbacks 642→54. Remaining long tail exists.
+- *Router quantized?*: **No** — router kept F32 precise from the start.
+  Routing drift via quantized-prefix inputs remains possible; measuring
+  top-8 overlap FP-vs-quantized is a cheap queued diagnostic.
+- *GDN plumbing quantized?*: **No** — decay/gating/conv/norms/indexer all
+  precise; only in_proj_qkv/z/out ternary. Already as advised.
+- *Fixed ternary threshold*: **No** — GPTQ searches delta/scale per group
+  (least-squares grid) during column walk. Group-128 is format-fixed for
+  PTQ1_0; group-64 down-projections would need Q2_0 tensors (possible,
+  but lesion showed down-proj precision buys little per GB).
+- *Rotation per expert*: **No** — one shared sign vector per width +
+  shared Hadamard grid for all experts (Prism layout), as advised.
+- *Quiet/fragile experts need more bits*: **plausible but untested here**;
+  per-expert mixed precision inside fused expert tensors is not
+  representable in stock GGUF/llama.cpp (one type per tensor), so
+  practical granularity is per-family/per-layer. Shared expert precise
+  is cheap (+~0.2 GB, only 126M params) — queued as lesion variant.
+- *Q4_K_M > Q4_0*: plausible; our embed/head Q4_0 could A/B against
+  IQ4_NL (Unsloth's embed choice). Queued.
+- *Second blockwise pass after mixing*: valid — v4 inputs differ from
+  v3 training conditions. Queued after final mix is chosen.
+- *HumanEval-50 noise*: correct (±~14 pts 95% CI); run full 164 for
+  finalists. Queued.
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:

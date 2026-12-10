@@ -39,6 +39,7 @@ from openbonsai.formats.gguf import (
     GGML_F16,
     GGML_F32,
     GGML_PTQ1_0,
+    GGML_Q4_0,
     GGUFReader,
     TensorInfo,
     float_payload,
@@ -252,18 +253,23 @@ class Layout:
             specs.sort(key=lambda s: s.name)
             self.specs.extend(specs)
 
-    def infos(self, mode: str, keep: frozenset = frozenset()) -> list[TensorInfo]:
+    def infos(self, mode: str, keep: frozenset = frozenset(),
+              q4: frozenset = frozenset()) -> list[TensorInfo]:
         out = []
         for s in self.specs:
-            gt = GGML_PTQ1_0 if (mode == "ternary" and s.kind.startswith("ptq")
-                                 and s.name not in keep) else s.gtype
+            if s.name in q4:
+                gt = GGML_Q4_0
+            else:
+                gt = GGML_PTQ1_0 if (mode == "ternary" and s.kind.startswith("ptq")
+                                     and s.name not in keep) else s.gtype
             out.append(TensorInfo(s.name, gt, tuple(int(x) for x in s.ne)))
         return out
 
-    def folded_names(self, keep: frozenset = frozenset()) -> list[str]:
+    def folded_names(self, keep: frozenset = frozenset(),
+                     q4: frozenset = frozenset()) -> list[str]:
         names = []
         for s in self.specs:
-            if s.kind.startswith("ptq") and s.name not in keep:
+            if s.kind.startswith("ptq") and s.name not in keep and s.name not in q4:
                 if s.name == "token_embd.weight":
                     continue
                 names.append(s.name)
@@ -276,11 +282,13 @@ class Layout:
 
 class Producer:
     def __init__(self, layout: Layout, ckpt: Checkpoint, mode: str,
-                 state_dir: str | Path | None = None, keep: frozenset = frozenset()):
+                 state_dir: str | Path | None = None, keep: frozenset = frozenset(),
+                 q4: frozenset = frozenset()):
         self.layout = layout
         self.ckpt = ckpt
         self.mode = mode
         self.keep = keep
+        self.q4 = q4
         self.state_dir = Path(state_dir) if state_dir else None
         self._spec = {s.name: s for s in layout.specs}
         self._cache_layer = -1
@@ -322,8 +330,21 @@ class Producer:
             t = t.index_select(1, idx)
         return t.reshape(tuple(reversed(spec.ne)))
 
+    def _q4_payload(self, spec: Spec) -> np.ndarray:
+        import sys
+        gguf_py = Path(__file__).resolve().parents[2] / "third_party/llama.cpp/gguf-py"
+        if str(gguf_py) not in sys.path:
+            sys.path.insert(0, str(gguf_py))
+        import gguf as _gguf
+        t = self._precise_array(spec).float().numpy()
+        return np.ascontiguousarray(
+            _gguf.quantize(t, _gguf.GGMLQuantizationType.Q4_0), dtype=np.uint8)
+
     def __call__(self, info: TensorInfo):
         spec = self._spec[info.name]
+        if spec.name in self.q4:
+            yield self._q4_payload(spec)
+            return
         if self.mode == "ternary" and spec.kind.startswith("ptq") and spec.name not in self.keep:
             codes, scales = self._ptq_codes_scales(spec)
             yield ptq_encode(codes, scales)
@@ -364,7 +385,7 @@ class Producer:
 
 def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | None,
               block: int | None, split_engram: bool = False,
-              keep: frozenset = frozenset()) -> list[tuple[str, str, object]]:
+              keep: frozenset = frozenset(), q4: frozenset = frozenset()) -> list[tuple[str, str, object]]:
     with GGUFReader(reference) as r:
         kv = [(k, t, v) for k, t, v in r.kv]
     out = []
@@ -404,9 +425,9 @@ def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | Non
             ("prism.hadamard.sign_mode", "str", "explicit"),
             ("prism.hadamard.sign_widths", "arr[i32]", widths),
             ("prism.hadamard.sign_values", "arr[i32]", values),
-            ("prism.hadamard.weight_names", "arr[str]", layout_.folded_names(keep)),
+            ("prism.hadamard.weight_names", "arr[str]", layout_.folded_names(keep, q4)),
             ("prism.hadamard.inverse_weight_names", "arr[str]",
-             [] if "token_embd.weight" in keep else ["token_embd.weight"]),
+             [] if ("token_embd.weight" in keep or "token_embd.weight" in q4) else ["token_embd.weight"]),
         ]
         if not any(n.endswith("ssm_out.weight") for n in keep):
             out.append(("prism.hadamard.gdn_v_grouped", "bool", True))
@@ -422,7 +443,7 @@ def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | Non
 
 
 def verify_file(path: Path, layout_: Layout, producer: Producer, mode: str,
-                keep: frozenset = frozenset()) -> dict:
+                keep: frozenset = frozenset(), q4: frozenset = frozenset()) -> dict:
     """Re-read the written GGUF and compare every tensor against the
     expected payload (state codes/scales for PTQ, transformed HF tensors
     for precise). Returns a summary dict; raises on first mismatch."""
@@ -435,7 +456,14 @@ def verify_file(path: Path, layout_: Layout, producer: Producer, mode: str,
                              f"extra={sorted(names - want)[:5]}")
         for spec in layout_.specs:
             info = r.info(spec.name)
-            if mode == "ternary" and spec.kind.startswith("ptq") and spec.name not in keep:
+            if spec.name in q4:
+                if info.gtype != GGML_Q4_0:
+                    raise ValueError(f"{spec.name}: type {info.gtype} != Q4_0")
+                exp = producer._q4_payload(spec).reshape(-1)
+                got = r.read(spec.name).reshape(-1)
+                if not np.array_equal(got, exp):
+                    raise ValueError(f"{spec.name}: Q4_0 round-trip mismatch")
+            elif mode == "ternary" and spec.kind.startswith("ptq") and spec.name not in keep:
                 if info.gtype != GGML_PTQ1_0:
                     raise ValueError(f"{spec.name}: type {info.gtype} != PTQ1_0")
                 codes_exp, scales_exp = producer._ptq_codes_scales(spec)
@@ -469,6 +497,8 @@ def main():
     ap.add_argument("--keep-precise", action="append", default=[],
                     help="fnmatch pattern(s) of GGUF tensor names to keep precise "
                          "(F16) instead of PTQ1_0 (sensitivity lesion studies)")
+    ap.add_argument("--q4-precise", action="append", default=[],
+                    help="fnmatch pattern(s) to write as Q4_0 instead of PTQ1_0")
     args = ap.parse_args()
 
     from transformers import AutoConfig
@@ -478,9 +508,13 @@ def main():
     import fnmatch as _fnmatch
     keep = frozenset(s.name for s in layout_.specs
                      if any(_fnmatch.fnmatch(s.name, p) for p in args.keep_precise))
+    q4 = frozenset(s.name for s in layout_.specs
+                   if any(_fnmatch.fnmatch(s.name, p) for p in args.q4_precise))
     if keep:
         print(f"keep-precise: {len(keep)} tensors -> {sorted(keep)[:4]}")
-    infos = layout_.infos(args.mode, keep)
+    if q4:
+        print(f"q4-precise: {len(q4)} tensors -> {sorted(q4)[:4]}")
+    infos = layout_.infos(args.mode, keep, q4)
     layout_offset = layout(infos)
 
     signs = block = None
@@ -498,13 +532,13 @@ def main():
         print(f"ternary export: block={block}, sign widths={sorted(signs)}")
 
     kvs = build_kvs(Path(args.reference), tc, layout_, args.mode, signs, block,
-                    split_engram=args.engram_split, keep=keep)
+                    split_engram=args.engram_split, keep=keep, q4=q4)
     ckpt = Checkpoint(args.checkpoint)
-    producer = Producer(layout_, ckpt, args.mode, args.state_dir, keep=keep)
+    producer = Producer(layout_, ckpt, args.mode, args.state_dir, keep=keep, q4=q4)
     result = write_gguf(args.out, kvs, infos, producer, log=print)
     print("wrote", args.out, result)
     if args.verify:
-        summary = verify_file(Path(args.out), layout_, producer, args.mode, keep=keep)
+        summary = verify_file(Path(args.out), layout_, producer, args.mode, keep=keep, q4=q4)
         print("VERIFY OK:", summary)
 
 
