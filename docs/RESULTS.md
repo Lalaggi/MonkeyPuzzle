@@ -147,6 +147,25 @@ the PTQ method ceiling — next lever is blockwise scale distillation
 (pinned Phase 5b), which trains scales per layer against the local
 BF16 teacher (no API activations needed).
 
+## Phase 5b pilot — Blockwise scale distillation, layers 0–7 (2026-12-10)
+
+Codes frozen from v2; per-group scales trained per layer vs local BF16
+teacher layer outputs (relative per-token loss, 150 steps/layer, batch 2,
+lr 3e-3 cosine). Per-layer relative loss reductions: L0 −34%, L1 −30%,
+L2 −11%, L3 −7%, L4 −10%, L5 −23% (first5→last5 means vary), L6 −10%, L7 −8%.
+
+Hybrid artifact (refined 0–7 + v2 states elsewhere), measured vs v2:
+
+| Metric | v2 | v3-pilot (8 layers) |
+|---|---:|---:|
+| WikiText-2 PPL | 11.48 | **11.35** |
+| GSM8K-50 (float-norm.) | 20/50 | **25/50** |
+| HumanEval-50 | 17/50 | **19/50** |
+
+All three metrics improve from refining 1/5 of layers. Full 40-layer
+run launched from pilot states (layers 8–39 trained, 0–7 passed through
+their refined states), output `runs/monkeypuzzle-v3`.
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:

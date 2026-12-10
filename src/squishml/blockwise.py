@@ -174,13 +174,22 @@ class BlockwiseTrainer(StreamQuantizer):
             if li == self.ple_layer:
                 student_cur.current = self._ple_emb[lo:hi].to(self.device)
             y_s = self.layer_forward(student, x, ids)
-            loss = F.mse_loss(y_s.float(), y_t.float())
+            # per-token relative error (OpenBonsai refine loss):
+            # ||y-t||^2 / max(||t||^2, floor) averaged over tokens
+            yf, tf = y_s.float(), y_t.float()
+            num = (yf - tf).pow(2).sum(-1)
+            den = tf.pow(2).sum(-1)
+            floor = (1e-6 * den.mean()).clamp_min(torch.finfo(torch.float32).tiny)
+            loss = (num / torch.maximum(den, floor)).mean()
+            del yf, tf, num, den
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
             sched.step()
             opt.zero_grad(set_to_none=True)
             losses.append(float(loss.detach()))
+            if (step + 1) % 25 == 0:
+                self.log(f"  L{li} step {step+1}/{steps} rel_loss={losses[-1]:.5f}")
             del x, y_t, y_s, loss
         # extract refined scales into a new state (codes unchanged)
         refined = {}
