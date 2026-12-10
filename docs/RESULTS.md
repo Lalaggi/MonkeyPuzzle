@@ -166,6 +166,25 @@ All three metrics improve from refining 1/5 of layers. Full 40-layer
 run launched from pilot states (layers 8–39 trained, 0–7 passed through
 their refined states), output `runs/monkeypuzzle-v3`.
 
+## Phase 5b — Full blockwise scale distillation, MonkeyPuzzle v3 (2026-12-10)
+
+All 40 layers trained (150 steps/layer, lr 3e-3 cosine, batch 2, relative
+per-token loss vs local BF16 teacher layer, codes frozen). Artifact:
+`models/monkeypuzzle-v3-35b-a3b-ternary-00001-of-00002.gguf` (verified
+1021/1021), engram part 2 shared (`models/engram-iq4_nl.gguf` via symlink).
+
+| Metric | v1 PTQ | v2 traces PTQ | v3pilot (8L blockwise) | **v3 full blockwise** | UD-IQ2_XS |
+|---|---:|---:|---:|---:|---:|
+| WikiText-2 PPL | 10.81 | 11.48 | 11.35 | **11.07** | 6.69 |
+| GSM8K-50 (float-norm.) | 9/50 | 20/50 | 25/50 | **28/50** | ~44/50 expected |
+| HumanEval-50 | 0/50 | 17/50 | 19/50 | **30/50** | 49/50 |
+| pp512 / tg128 | 1326/80 | 1304/80 | 1260/74 | 1323/80 | 876/29 (partial) |
+| VRAM @8k ctx (server delta) | 8474 MiB | 8474 MiB | — | 8473 MiB | does not fit fully |
+
+Blockwise scale training is the single biggest quality lever after
+calibration data (HumanEval 17→30). Remaining gap to IQ2_XS/BF16 is
+the PTQ+scale-only ceiling (codes never move; see sensitivity study).
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:

@@ -252,29 +252,35 @@ class Layout:
             specs.sort(key=lambda s: s.name)
             self.specs.extend(specs)
 
-    def infos(self, mode: str) -> list[TensorInfo]:
+    def infos(self, mode: str, keep: frozenset = frozenset()) -> list[TensorInfo]:
         out = []
         for s in self.specs:
-            gt = GGML_PTQ1_0 if (mode == "ternary" and s.kind.startswith("ptq")) else s.gtype
+            gt = GGML_PTQ1_0 if (mode == "ternary" and s.kind.startswith("ptq")
+                                 and s.name not in keep) else s.gtype
             out.append(TensorInfo(s.name, gt, tuple(int(x) for x in s.ne)))
         return out
 
-    def folded_names(self) -> list[str]:
-        names = ["output.weight"]
+    def folded_names(self, keep: frozenset = frozenset()) -> list[str]:
+        names = []
         for s in self.specs:
-            if s.kind.startswith("ptq") and s.name != "output.weight":
+            if s.kind.startswith("ptq") and s.name not in keep:
                 if s.name == "token_embd.weight":
                     continue
                 names.append(s.name)
+        # output.weight first (convention), rest in file order
+        if "output.weight" in names:
+            names.remove("output.weight")
+            names.insert(0, "output.weight")
         return names
 
 
 class Producer:
     def __init__(self, layout: Layout, ckpt: Checkpoint, mode: str,
-                 state_dir: str | Path | None = None):
+                 state_dir: str | Path | None = None, keep: frozenset = frozenset()):
         self.layout = layout
         self.ckpt = ckpt
         self.mode = mode
+        self.keep = keep
         self.state_dir = Path(state_dir) if state_dir else None
         self._spec = {s.name: s for s in layout.specs}
         self._cache_layer = -1
@@ -311,14 +317,14 @@ class Producer:
         if spec.perm is not None:
             idx = torch.as_tensor(spec.perm, dtype=torch.long)
             t = t.index_select(0, idx)
-        if spec.col_perm_precise is not None and self.mode == "precise":
+        if spec.col_perm_precise is not None and (self.mode == "precise" or spec.name in self.keep):
             idx = torch.as_tensor(spec.col_perm_precise, dtype=torch.long)
             t = t.index_select(1, idx)
         return t.reshape(tuple(reversed(spec.ne)))
 
     def __call__(self, info: TensorInfo):
         spec = self._spec[info.name]
-        if self.mode == "ternary" and spec.kind.startswith("ptq"):
+        if self.mode == "ternary" and spec.kind.startswith("ptq") and spec.name not in self.keep:
             codes, scales = self._ptq_codes_scales(spec)
             yield ptq_encode(codes, scales)
             return
@@ -357,7 +363,8 @@ class Producer:
 
 
 def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | None,
-              block: int | None, split_engram: bool = False) -> list[tuple[str, str, object]]:
+              block: int | None, split_engram: bool = False,
+              keep: frozenset = frozenset()) -> list[tuple[str, str, object]]:
     with GGUFReader(reference) as r:
         kv = [(k, t, v) for k, t, v in r.kv]
     out = []
@@ -397,10 +404,12 @@ def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | Non
             ("prism.hadamard.sign_mode", "str", "explicit"),
             ("prism.hadamard.sign_widths", "arr[i32]", widths),
             ("prism.hadamard.sign_values", "arr[i32]", values),
-            ("prism.hadamard.weight_names", "arr[str]", layout_.folded_names()),
-            ("prism.hadamard.inverse_weight_names", "arr[str]", ["token_embd.weight"]),
-            ("prism.hadamard.gdn_v_grouped", "bool", True),
+            ("prism.hadamard.weight_names", "arr[str]", layout_.folded_names(keep)),
+            ("prism.hadamard.inverse_weight_names", "arr[str]",
+             [] if "token_embd.weight" in keep else ["token_embd.weight"]),
         ]
+        if not any(n.endswith("ssm_out.weight") for n in keep):
+            out.append(("prism.hadamard.gdn_v_grouped", "bool", True))
     if split_engram:
         # main part of a 2-part split; part 2 is the engram-only GGUF
         # (per_layer_token_embd.weight), whose split.no/count are already 1/2.
@@ -412,7 +421,8 @@ def build_kvs(reference: Path, tc, layout_: Layout, mode: str, signs: dict | Non
     return out
 
 
-def verify_file(path: Path, layout_: Layout, producer: Producer, mode: str) -> dict:
+def verify_file(path: Path, layout_: Layout, producer: Producer, mode: str,
+                keep: frozenset = frozenset()) -> dict:
     """Re-read the written GGUF and compare every tensor against the
     expected payload (state codes/scales for PTQ, transformed HF tensors
     for precise). Returns a summary dict; raises on first mismatch."""
@@ -425,7 +435,7 @@ def verify_file(path: Path, layout_: Layout, producer: Producer, mode: str) -> d
                              f"extra={sorted(names - want)[:5]}")
         for spec in layout_.specs:
             info = r.info(spec.name)
-            if mode == "ternary" and spec.kind.startswith("ptq"):
+            if mode == "ternary" and spec.kind.startswith("ptq") and spec.name not in keep:
                 if info.gtype != GGML_PTQ1_0:
                     raise ValueError(f"{spec.name}: type {info.gtype} != PTQ1_0")
                 codes_exp, scales_exp = producer._ptq_codes_scales(spec)
@@ -456,13 +466,21 @@ def main():
     ap.add_argument("--verify", action="store_true", help="re-read output and compare all tensors")
     ap.add_argument("--engram-split", action="store_true",
                     help="declare split part 1 of 2 (engram table is part 2)")
+    ap.add_argument("--keep-precise", action="append", default=[],
+                    help="fnmatch pattern(s) of GGUF tensor names to keep precise "
+                         "(F16) instead of PTQ1_0 (sensitivity lesion studies)")
     args = ap.parse_args()
 
     from transformers import AutoConfig
     full = AutoConfig.from_pretrained(args.checkpoint)
     tc = full.text_config if hasattr(full, "text_config") and full.text_config else full
     layout_ = Layout(tc)
-    infos = layout_.infos(args.mode)
+    import fnmatch as _fnmatch
+    keep = frozenset(s.name for s in layout_.specs
+                     if any(_fnmatch.fnmatch(s.name, p) for p in args.keep_precise))
+    if keep:
+        print(f"keep-precise: {len(keep)} tensors -> {sorted(keep)[:4]}")
+    infos = layout_.infos(args.mode, keep)
     layout_offset = layout(infos)
 
     signs = block = None
@@ -480,13 +498,13 @@ def main():
         print(f"ternary export: block={block}, sign widths={sorted(signs)}")
 
     kvs = build_kvs(Path(args.reference), tc, layout_, args.mode, signs, block,
-                    split_engram=args.engram_split)
+                    split_engram=args.engram_split, keep=keep)
     ckpt = Checkpoint(args.checkpoint)
-    producer = Producer(layout_, ckpt, args.mode, args.state_dir)
+    producer = Producer(layout_, ckpt, args.mode, args.state_dir, keep=keep)
     result = write_gguf(args.out, kvs, infos, producer, log=print)
     print("wrote", args.out, result)
     if args.verify:
-        summary = verify_file(Path(args.out), layout_, producer, args.mode)
+        summary = verify_file(Path(args.out), layout_, producer, args.mode, keep=keep)
         print("VERIFY OK:", summary)
 
 
