@@ -247,6 +247,15 @@ Checked against our actual pipeline:
 - *HumanEval-50 noise*: correct (±~14 pts 95% CI); run full 164 for
   finalists. Queued.
 
+### Router overlap diagnostic (2026-12-11)
+
+Dual-stream pass (BF16 prefix vs v3-quantized prefix, 16 calib blocks):
+top-8 router overlap mean **78.7%** (90.5% at L0 → ~71–75% for L23+),
+router-logit cosine ≈0.999 throughout (selections flip among near-tied
+experts), activation relative error grows 0.13 (L0) → 0.52 (L39).
+Router weights themselves are precise F32; drift is input-driven.
+A router-KL term with dual-stream targets is a possible pass-3 lever.
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:

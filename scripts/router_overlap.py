@@ -74,7 +74,7 @@ def main():
                 q.layer_forward(layer, x, ids)
             finally:
                 h.remove()
-            return layer.mlp.gate(captured["x"].reshape(-1, captured["x"].shape[-1]))
+            return layer.mlp.gate(captured["x"].reshape(-1, captured["x"].shape[-1]))[0]
 
         inter = 0
         total = 0
