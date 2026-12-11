@@ -11,10 +11,57 @@ we can manage, using Bonsai-style ternary (1.58-bit-class) quantization:
 per-weight codes in {-1, 0, +1}, one FP16 scale per 128 weights, and a
 Hadamard rotation folded into the weights.
 
-Status: **Phase 0 (investigation) complete; decision gate reached.**
-Read `docs/FEASIBILITY.md` before anything else. Short version: the *size*
-target is achievable, near-BF16 *quality* via post-training quantization
-alone on this hardware is not — see the verdict and the options there.
+Status: **complete** — MonkeyPuzzle v5 (GPTQ ternary + trace calibration +
+blockwise scale distillation + lesion-guided mixed precision) is the final
+artifact. Headline numbers (RTX 3060): WikiText-2 PPL 9.32 (IQ2_XS: 6.69),
+GSM8K-50 33/50, HumanEval-50 30/50, ~80 tok/s decode, 9.6 GB VRAM at 8k
+context with the main trunk fully resident (engram table streamed from
+SSD/CPU, Option F). Full history and reasoning: `docs/FEASIBILITY.md`,
+`docs/RESEARCH.md`, `docs/RESULTS.md`, `docs/DESIGN.md`.
+
+## Running MonkeyPuzzle
+
+Requires the patched PrismML llama.cpp fork (`docs/PRISM_PATCH.md` — two
+small patches: `qwen4exp` Hadamard allowlist + `qwen4` vocab preset).
+The CUDA build used for all measurements is in
+`third_party/prism-llama/build-cuda/bin/`. To rebuild from scratch:
+clone PrismML-Eng/llama.cpp (branch `prism`), apply the two patches in
+`docs/PRISM_PATCH.md`, then
+`cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DLLAMA_CURL=OFF && cmake --build build-cuda -j$(nproc)`.
+
+Artifacts (in `models/`):
+
+- `monkeypuzzle-35b-a3b-00001-of-00002.gguf` — main trunk (PTQ1_0 ternary
+  experts/attention + F16 ssm_out/attn_output/shared-expert + Q4_0
+  embed/head), 9.6 GB
+- `monkeypuzzle-35b-a3b-00002-of-00002.gguf` → symlink to
+  `engram-iq4_nl.gguf` — the n-gram embedding table (IQ4_NL, 11.5 GB on
+  disk, lazily read from SSD/CPU; see `--lazy-mode`/`-ot` below)
+
+Chat (all main-trunk layers on GPU, 8k context):
+
+```bash
+third_party/prism-llama/build-cuda/bin/llama-cli \
+  -m models/monkeypuzzle-35b-a3b-00001-of-00002.gguf \
+  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+  -ngl 999 -c 8192
+```
+
+Server (OpenAI-compatible API at http://127.0.0.1:8080):
+
+```bash
+third_party/prism-llama/build-cuda/bin/llama-server \
+  -m models/monkeypuzzle-35b-a3b-00001-of-00002.gguf \
+  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+  -ngl 999 -c 8192 -np 1 --port 8080
+```
+
+Notes: `-ot per_layer_token_embd=CPU` keeps the engram table off VRAM
+(Option F — the one deliberate exception to "fully in VRAM"; removing it
+without the override loads 11.5 GB of table and will OOM). Sampling:
+thinking mode `temp 1.0, top_p 0.95, top_k 20, min_p 0`; non-thinking
+`temp 0.7, top_p 0.80, presence_penalty 1.5`. VRAM at 32k context is
+~10.1 GB delta — fits, but exits less headroom for the desktop compositor.
 
 ## Layout
 

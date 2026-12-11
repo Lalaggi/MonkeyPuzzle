@@ -91,7 +91,7 @@ def main():
             ok, err = run_candidate(prompt, text, test, entry)
             passed += ok
             results.append({"i": i, "task_id": task_id, "ok": ok, "err": err,
-                            "text_tail": text[-300:]})
+                            "text": text[:8000], "text_tail": text[-300:]})
             print(f"{i+1}/{args.n} {task_id} {'OK' if ok else 'x ' + err[:60]} "
                   f"(running {passed}/{i+1})", flush=True)
         summary = {"n": args.n, "passed": passed, "pass_rate": passed / args.n}
