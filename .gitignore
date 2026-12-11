@@ -1,18 +1,48 @@
-# Research clones (not our code)
-third_party/
-# Large artifacts
-*.gguf
-*.safetensors
-runs/
-models/
-# Python
-__pycache__/
-*.egg-info/
-.venv/
-.pytest_cache/
+# MonkeyPuzzle code repo (GitLab) — code and docs only.
+# Model weights live on Hugging Face, not here:
+#   https://huggingface.co/MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary
+# Local-only artefacts below are downloadable/regenerable and must never
+# be committed (no GGUF files in this repo, ever).
 
 # Secrets
 .env
+.env.*
+!.env.example
 
-# Downloaded prompt parquets (regenerable via fetch_trace_prompts.py)
-data/prompts/
+# Model weights & checkpoints (Hugging Face, not GitLab)
+*.gguf
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+models/
+
+# Datasets & eval outputs (regenerable — see scripts/fetch_trace_prompts.py,
+# scripts/prepare_calib*.py, scripts/eval_*.py; summarized in docs/RESULTS.md)
+data/
+results/
+
+# Research clones / local builds (patched llama.cpp etc — see docs/PRISM_PATCH.md)
+third_party/
+
+# Run outputs & logs
+runs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+*~

@@ -1,5 +1,9 @@
 # SquishML — MonkeyPuzzle
 
+> **Looking for model files?** See [Hugging Face](https://huggingface.co/MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary) — the GGUF weights and model card live there (no code).
+>
+> **Looking for code?** You're in the right place: [GitLab](https://gitlab.com/Lalaggi/MonkeyPuzzle) — this repo contains code and docs only. No GGUF files, no `.env`; `models/`, `data/`, `results/`, `runs/` and `third_party/` are gitignored local artefacts.
+
 *MonkeyPuzzle* (Araucaria araucana) is the codename for the quantized
 artifact: like a bonsai, but spikier and far less tame. The 35B-A3B MoE
 trunk + 20B n-gram engram table does not behave like the dense models
@@ -30,6 +34,18 @@ The CUDA build used for all measurements is in
 clone PrismML-Eng/llama.cpp (branch `prism`), apply the two patches in
 `docs/PRISM_PATCH.md`, then
 `cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DLLAMA_CURL=OFF && cmake --build build-cuda -j$(nproc)`.
+
+Artifacts (downloaded into `models/` — weights are hosted on Hugging
+Face, not in this repo):
+
+```bash
+hf download MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary --local-dir models
+```
+
+This fetches both shards (~20.5 GB total). `data/`, `results/`, `runs/`
+and `third_party/` are likewise local-only (see `.gitignore`); datasets
+and calibration tensors are regenerable via the scripts in `scripts/`,
+and eval outputs are summarised in `docs/RESULTS.md`.
 
 Artifacts (in `models/`):
 
