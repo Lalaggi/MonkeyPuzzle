@@ -19,15 +19,30 @@ from pathlib import Path
 import pyarrow.parquet as pq
 
 
-def extract_code(text: str) -> str:
+def extract_code(text: str, entry: str | None = None, first_def: bool = False) -> str:
     blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", text, flags=re.S)
+    if first_def and blocks:
+        if entry:
+            for b in blocks:
+                if f"def {entry}" in b:
+                    return b
+        return blocks[0]
     if blocks:
         return "\n".join(blocks)
     return text
 
 
-def run_candidate(prompt: str, completion: str, test: str, entry: str) -> tuple[bool, str]:
-    code = prompt + extract_code(completion) + "\n\n" + test + f"\n\ncheck({entry})\n"
+def sanitize_unicode(code: str) -> str:
+    return (code.replace("→", "->").replace("←", "<-")
+            .replace("✓", "").replace("×", "*"))
+
+
+def run_candidate(prompt: str, completion: str, test: str, entry: str,
+                  sanitize: bool = False, first_def: bool = False) -> tuple[bool, str]:
+    extracted = extract_code(completion, entry, first_def=first_def)
+    if sanitize:
+        extracted = sanitize_unicode(extracted)
+    code = prompt + extracted + "\n\n" + test + f"\n\ncheck({entry})\n"
     try:
         p = subprocess.run([sys.executable, "-c", code], capture_output=True,
                            text=True, timeout=15, env={"PATH": "/usr/bin:/bin",
@@ -48,7 +63,25 @@ def main():
     ap.add_argument("--parquet", default="data/humaneval_test.parquet")
     ap.add_argument("--out", default=None)
     ap.add_argument("--max-tokens", type=int, default=512)
+    ap.add_argument("--sanitize", action="store_true",
+                    help="diagnostic: replace unicode arrows/checks in extracted code")
+    ap.add_argument("--extract-first", action="store_true",
+                    help="diagnostic: extract first code block containing the entry def")
+    ap.add_argument("--system-ascii", action="store_true",
+                    help="diagnostic: prepend ASCII-only code system instruction")
+    ap.add_argument("--logit-bias-unicode", action="store_true",
+                    help="diagnostic: logit-bias -100 on unicode arrow/check tokens")
     args = ap.parse_args()
+
+    logit_bias = None
+    if args.logit_bias_unicode:
+        from tokenizers import Tokenizer
+        tok = Tokenizer.from_file("models/hf/Qwen4-35B-A3B/tokenizer-compat/tokenizer.json")
+        logit_bias = {}
+        for ch in ("→", "←", "✓"):
+            for tid in tok.encode(ch).ids:
+                logit_bias[str(tid)] = -100.0
+        print(f"logit_bias tokens: {logit_bias}")
 
     table = pq.read_table(args.parquet)
     rows = list(zip(table.column("task_id").to_pylist(), table.column("prompt").to_pylist(),
@@ -75,23 +108,38 @@ def main():
         passed = 0
         results = []
         for i, (task_id, prompt, test, entry) in enumerate(rows):
+            messages = []
+            if args.system_ascii:
+                messages.append({"role": "system", "content":
+                                 "Write plain ASCII code only. Use -> for arrows. "
+                                 "Output only a single python code block containing "
+                                 "the completed function, with no explanations."})
+            messages.append({"role": "user", "content": prompt})
+            body = {
+                "messages": messages,
+                "max_tokens": args.max_tokens, "temperature": 0,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            if logit_bias:
+                body["logit_bias"] = logit_bias
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}/v1/chat/completions",
-                data=json.dumps({
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": args.max_tokens, "temperature": 0,
-                    "chat_template_kwargs": {"enable_thinking": False},
-                }).encode(),
+                data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=600) as r:
                     text = json.loads(r.read())["choices"][0]["message"].get("content") or ""
             except Exception as e:
                 text = f"<error {e}>"
-            ok, err = run_candidate(prompt, text, test, entry)
+            ok, err = run_candidate(prompt, text, test, entry,
+                                    sanitize=args.sanitize, first_def=args.extract_first)
             passed += ok
+            extracted = extract_code(text, entry, first_def=args.extract_first)
+            if args.sanitize:
+                extracted = sanitize_unicode(extracted)
             results.append({"i": i, "task_id": task_id, "ok": ok, "err": err,
-                            "text": text[:8000], "text_tail": text[-300:]})
+                            "text": text, "extracted_code": extracted,
+                            "text_tail": text[-300:]})
             print(f"{i+1}/{args.n} {task_id} {'OK' if ok else 'x ' + err[:60]} "
                   f"(running {passed}/{i+1})", flush=True)
         summary = {"n": args.n, "passed": passed, "pass_rate": passed / args.n}

@@ -84,7 +84,7 @@ def main():
             ok = pred is not None and gold.replace(",", "") == pred
             correct += ok
             results.append({"i": i, "gold": gold, "pred": pred, "ok": ok,
-                            "text": text[:8000], "text_tail": text[-200:]})
+                            "text": text, "text_tail": text[-200:]})
             print(f"{i+1}/{args.n} gold={gold} pred={pred} {'OK' if ok else 'x'} "
                   f"(running {correct}/{i+1})", flush=True)
         summary = {"n": args.n, "correct": correct, "accuracy": correct / args.n}
