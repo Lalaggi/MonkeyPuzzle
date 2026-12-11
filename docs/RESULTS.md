@@ -291,6 +291,23 @@ v5 wins PPL + HumanEval and is the final artifact. GSM rescoring shows
 stated answer), not reasoning errors — full completions for GSM-250 are
 saved in `results/*gsm8k250.json` for offline rescoring.
 
+### Extraction-fix attribution (2026-12-11, HE-50 v5)
+
+| Protocol | HumanEval-50 |
+|---|---:|
+| Original (join-all-blocks extraction) | 30/50 |
+| + logit-bias-unicode only | 31/50 |
+| + extract-first-block only | **47/50** |
+| + both | 47/50 |
+
+HE-164 with extract-first+bias: **116/164 (70.7%)** vs 92/164 under the
+original extractor. The dominant "code quality" gap was an extractor
+bug (joining the solution block with alternative-snippet blocks).
+IQ2_XS under the original extractor scored 49/50 (HE-50) and was at
+53/54 pace when its HE-164 rerun was cancelled for time — it remains
+ahead on code, but by far less than the raw v1–v3 numbers suggested.
+Full generations for all HE-164 runs are saved in `results/*.json`.
+
 Wrap-up: winner promoted to canonical names
 (`models/monkeypuzzle-35b-a3b-00001-of-00002.gguf` + engram symlink),
 BF16 checkpoint and superseded variants/states deleted (disk 713→~560 GB

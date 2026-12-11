@@ -76,9 +76,9 @@ def main():
     logit_bias = None
     if args.logit_bias_unicode:
         from tokenizers import Tokenizer
-        tok = Tokenizer.from_file("models/hf/Qwen4-35B-A3B/tokenizer-compat/tokenizer.json")
+        tok = Tokenizer.from_file("data/tokenizer.json")
         logit_bias = {}
-        for ch in ("→", "←", "✓"):
+        for ch in ("→", " →", "←", " ←", "✓", " ✓"):
             for tid in tok.encode(ch).ids:
                 logit_bias[str(tid)] = -100.0
         print(f"logit_bias tokens: {logit_bias}")
