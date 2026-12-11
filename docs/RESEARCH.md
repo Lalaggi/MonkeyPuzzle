@@ -162,6 +162,56 @@ sparse attention, PLE-absent handling, MTP handling) does not exist.
   Indexer cache adds a smaller term (budget-capped). Long context is
   cheap on this architecture — the 12 GB problem is weights, not KV.
 
+## 7. LookAtMyQuant (Shin Megami Boson) — assessed 2026-12-11
+
+Sources: https://lookatmyquant.com/compiler/ (read in full),
+https://github.com/ShinMegamiBoson/lookatmyquant. Their Qwen4-35B-A3B
+builds at 11 GB / 14 GB (user report) score very well; those budgets are
+above our 12 GB *total* VRAM envelope once KV/overhead count, so the
+interesting question is which *ideas* transfer to our ~9.4 GB build.
+
+Their compiler: measures per-piece KL (every matrix, frequency buckets
+of embedding/per-layer tables, KV cache), predicts unmeasured codes from
+one noise probe per matrix, then DP-allocates codes under a device cost
+model. Headline results are on Gemma 4 E2B / Qwen3.5-4B / SmolLM2 — most
+of the gain comes from *reallocating bytes away from lookup tables*
+(Gemma's per-layer table at Q6_K 6.56 bpw → IQ4_XS 4.25 bpw, bytes moved
+to matrices). Per-matrix width allocation alone: **3–5% KL** (their
+Table 5). Their trellis/Lloyd–Max codes run only in their MLX runtime,
+not llama.cpp. All results are PTQ (no fine-tuning), with the "cross
+term": each matrix fitted to the original model's output given
+already-quantized inputs.
+
+Point-by-point vs MonkeyPuzzle:
+
+1. **Sensitivity-guided widths**: we already do this via lesion study
+   (embed/head Q4, ssm_out/attn_output/shared F16). Remaining headroom
+   spend (~1.9 GB at 32k ctx) candidates are small. Routers are already
+   F32 precise — the advice's router concern is input drift (measured:
+   78.7% top-8 overlap), not router weight precision.
+2. **Frequency-bucketed table rows**: their biggest lever, but it targets
+   tables stored at 16-bit/Q6_K in stock recipes. Our embed/head are
+   already Q4_0 (4.5 bpw) and the engram is IQ4_NL on SSD (Option F).
+   Per-row mixed precision inside one GGUF tensor is not representable
+   in stock llama.cpp (one type per tensor; their bucketed plans use
+   custom MLX runtime). For the engram it would matter only under a
+   fully-VRAM-engram goal (deferred). **Parked.**
+3. **Cross-term fitting**: sequential GPTQ already fits each layer given
+   quantized-prefix inputs. The valuable extension is *original-prefix*
+   targets in blockwise training (dual-stream: teacher outputs on
+   teacher inputs as targets), which OpenBonsai's refine pilot also
+   found slightly better. **Queued as pass-3 design.**
+4. **3-bit MTP drafter (373 MB, 1.34× decode)**: format is theirs
+   (trellis, MLX). A ternary PTQ1_0 Qwen4-native MTP would be ~190 MB
+   and fits our headroom, but needs MTP GPTQ capture + Prism-fork
+   hadamard coverage for the MTP graph. Throughput-only benefit,
+   acceptance unknown at ternary. **Parked to Phase 6.**
+
+Also noted from their paper: "fine-tuning helps most where bits are
+fewest" — validates our blockwise direction; and exact rewrites
+(diagonal rescaling, sign-seed search) did **not** help on their tests,
+consistent with our shared-sign Hadamard layout being fine.
+
 ## 6. Corrections to the original brief
 
 1. "Engram only adds a couple points (Unsloth)" — **unsupported** (see §2).

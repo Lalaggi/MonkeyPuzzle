@@ -112,6 +112,17 @@ CUDA decode speed sane (≥ ~50% of the Q8_0 GGUF speed at tg).
 **Exit criteria:** G1–G6 report published in `docs/RESULTS.md`, honestly,
 including where it loses to UD-IQ2_XS/Q4 quants. ✅ v1 numbers recorded.
 
+## Phase 6 — Parked options (assessed 2026-12-11, see RESEARCH.md §7)
+
+- [ ] T6.1 Dual-stream blockwise (original-prefix targets + router KL pass-3)
+- [ ] T6.2 Embed/head IQ4_NL or Q4_K via llama-quantize sidecar graft
+      (gguf-py lacks those quantizers; expected gain small over Q4_0)
+- [ ] T6.3 Hyper-connection mixers to Q8_0 in exporter (frees ~0.34 GB)
+- [ ] T6.4 Ternary/Q4 MTP draft head for speculative decoding (~190–480 MB,
+      throughput only; needs MTP-graph hadamard coverage test in fork)
+- [ ] T6.5 Frequency-bucketed engram rows (only if fully-VRAM engram revives;
+      needs mixed-row gather support in fork graph)
+
 ## Phase 5 — Quality recovery
 
 - [x] T5.0 Traces recalibration rerun (v2): API teacher traces (2,374
