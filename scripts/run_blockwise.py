@@ -43,11 +43,15 @@ def main():
     ap.add_argument("--steps", type=int, default=30)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--batch", type=int, default=4)
+    ap.add_argument("--keep-precise-hf", default="",
+                    help="comma-separated HF rel-name substrings to keep BF16 frozen in student")
     args = ap.parse_args()
 
     calib = torch.from_numpy(np.load(args.calib).astype(np.int64))
     print(f"calib {tuple(calib.shape)}")
-    trainer = BlockwiseTrainer(args.checkpoint, device="cuda", dtype=torch.bfloat16)
+    keep = [s for s in args.keep_precise_hf.split(",") if s]
+    trainer = BlockwiseTrainer(args.checkpoint, device="cuda", dtype=torch.bfloat16,
+                               keep_hf_patterns=keep)
     reports = trainer.run(calib, Path(args.in_dir), Path(args.out),
                           parse_layers(args.layers), steps=args.steps,
                           lr=args.lr, batch=args.batch)

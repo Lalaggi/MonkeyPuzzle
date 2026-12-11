@@ -100,6 +100,12 @@ class FusedExpertsStudent(torch.nn.Module):
 
 
 class BlockwiseTrainer(StreamQuantizer):
+    def __init__(self, *args, keep_hf_patterns=(), **kw):
+        super().__init__(*args, **kw)
+        # HF relative-name substrings whose Linears stay BF16 frozen in the
+        # student (mixed-precision families: ssm_out, attn_output, shared expert)
+        self.keep_hf_patterns = tuple(keep_hf_patterns)
+
     def _student_layer(self, li: int, state_tensors: dict):
         """BF16 layer copy with quantized modules swapped for ternary ones."""
         student = self.load_layer(li)
@@ -112,6 +118,8 @@ class BlockwiseTrainer(StreamQuantizer):
             rel = key.split(".", 2)[2] if key.startswith(f"layers.{li}.") else key
             if rel in ("mlp.experts.gate_up_proj", "mlp.experts.down_proj"):
                 continue
+            if any(p in rel for p in self.keep_hf_patterns):
+                continue  # stays BF16 frozen in student; refined state keeps v3 scales (unused by exporter for kept tensors)
             lin = mods[rel]
             tern = TernaryLinear(
                 t.codes.to(self.device), t.scales.to(self.device),
@@ -199,6 +207,9 @@ class BlockwiseTrainer(StreamQuantizer):
             if rel == "mlp.experts.gate_up_proj":
                 continue
             if rel == "mlp.experts.down_proj":
+                continue
+            if any(p in rel for p in self.keep_hf_patterns):
+                refined[key] = t  # kept precise: exporter ignores state scales for these
                 continue
             tern = mods[rel]
             refined[key] = TernaryTensor(t.codes.cpu().contiguous(),

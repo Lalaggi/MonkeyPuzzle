@@ -201,6 +201,17 @@ down-projections are not (too many params). v4 candidate: embed/head
 Q4_0 (+0.35 GB, capturing most of the F16 gain), ssm_out + attn_output
 F16 (+0.60 GB). Expected PPL ≈ 10.0–10.3 at ~9.4 GB file.
 
+v4 measured: PPL **9.86**, GSM8K-50 **30/50 raw (34 normalized)**,
+HumanEval-50 **31/50**, file 9.39 GB, VRAM delta @8k 9209 MiB.
+
+Addendum lesion (on top of v4 recipe): **shared expert precise (F16)**
+→ PPL **9.36** (ΔNLL −0.052 for +0.22 GB — best nats/GB of any lesion),
+GSM8K 34/50 raw, HumanEval 29/50 (flat vs v4 within noise). Adopted
+into the final mix. Embed/head Q4_K/IQ4_NL quantizers are not
+implemented in gguf-py (dequantize only) — grafting via llama-quantize
+sidecar or a numpy port remains an option, expected gain small
+(~0.01–0.03 nats) over Q4_0.
+
 ### v4 mixed-precision candidate (2026-12-10)
 
 v3 states + embed/head Q4_0 + ssm_out/attn_output F16 (9.39 GB file):
