@@ -12,12 +12,14 @@ per-weight codes in {-1, 0, +1}, one FP16 scale per 128 weights, and a
 Hadamard rotation folded into the weights.
 
 Status: **complete** — MonkeyPuzzle v5 (GPTQ ternary + trace calibration +
-blockwise scale distillation + lesion-guided mixed precision) is the final
-artifact. Headline numbers (RTX 3060): WikiText-2 PPL 9.32 (IQ2_XS: 6.69),
-GSM8K-50 33/50, HumanEval-50 30/50, ~80 tok/s decode, 9.6 GB VRAM at 8k
-context with the main trunk fully resident (engram table streamed from
-SSD/CPU, Option F). Full history and reasoning: `docs/FEASIBILITY.md`,
-`docs/RESEARCH.md`, `docs/RESULTS.md`, `docs/DESIGN.md`.
+blockwise scale distillation ×2 + lesion-guided mixed precision) is the final
+artifact (`models/monkeypuzzle-35b-a3b-00001-of-00002.gguf`, engram table as
+split part 2 via symlink). Headline numbers (RTX 3060): WikiText-2 PPL 9.32
+(IQ2_XS: 6.69), GSM8K-250 171/250 with extractor-v2 (156 raw), HumanEval-164
+92/164 (56%), ~65–80 tok/s decode, 9.6 GB VRAM delta at 8k context with the
+main trunk fully resident (engram table streamed from SSD/CPU, Option F).
+Full history and reasoning: `docs/FEASIBILITY.md`, `docs/RESEARCH.md`,
+`docs/RESULTS.md`, `docs/DESIGN.md`.
 
 ## Running MonkeyPuzzle
 

@@ -129,10 +129,13 @@ including where it loses to UD-IQ2_XS/Q4 quants. ✅ v1 numbers recorded.
       prompts, $0.39), calib 96 WikiText + 160 trace blocks, full GPTQ
       rerun + export + measure. GSM8K-50 9/50 → 20/50 (normalized);
       PPL 10.81 → 11.48. See docs/RESULTS.md.
-- [ ] T5.1 Blockwise scale distillation per layer (sequential):
-      codes frozen, train group scales (+precise smalls) per layer vs
-      local BF16 teacher layer outputs on quantized-prefix inputs.
-      Teacher is local BF16 (no API activations); inputs from calib v2.
+- [x] T5.1 Blockwise scale distillation per layer (sequential):
+      codes frozen, train group scales per layer vs local BF16 teacher
+      layer outputs on quantized-prefix inputs. Pass 1 (all 40, from v2)
+      → v3; pass 2 on final mix → v5. HE-164 tiebreak vs lesion-shared
+      mix: v5 wins PPL+HE, shared wins GSM — v5 selected as final.
+      Wrap-up: canonical artifact promoted, BF16 + superseded
+      variants/states deleted (~150 GB reclaimed, disk at 562 GB used).
 - [ ] T5.2 Re-add MTP head (ternary) + speculative decoding bench
 - [ ] T5.3 Context scaling: 128k ctx VRAM/speed; KV quant (Q4 KV) test
 - [ ] T5.4 1-bit variant for comparison (same pipeline, 1-bit codes)

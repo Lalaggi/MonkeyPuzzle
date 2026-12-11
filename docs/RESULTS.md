@@ -275,6 +275,28 @@ problems). The mixed-precision allocation, not re-alignment, was the
 lever. Remaining candidates: dual-stream blockwise with router KL,
 latent-code (STE) blockwise QAT, MTP draft head — see TASKS Phase 6.
 
+### Tiebreak (2026-12-11): v5 vs lesion-shared, larger evals
+
+| Metric | v5 (pass2) | lesion-shared (pass1) |
+|---|---:|---:|
+| WikiText-2 PPL | **9.32** | 9.36 |
+| HumanEval-164 | **92/164 (56.1%)** | 89/164 (54.3%) |
+| GSM8K-250 raw (last-number extractor) | 156/250 | 166/250 |
+| GSM8K-250 float-normalized | 169/250 | 176/250 |
+| GSM8K-250 extractor-v2 (####/boxed/answer-pattern first) | 171/250 | 177/250 |
+
+Statistically tied overall (combined 263 vs 266 of 414 problems);
+v5 wins PPL + HumanEval and is the final artifact. GSM rescoring shows
+~5% of answers were extraction losses (trailing numbers after a correct
+stated answer), not reasoning errors — full completions for GSM-250 are
+saved in `results/*gsm8k250.json` for offline rescoring.
+
+Wrap-up: winner promoted to canonical names
+(`models/monkeypuzzle-35b-a3b-00001-of-00002.gguf` + engram symlink),
+BF16 checkpoint and superseded variants/states deleted (disk 713→~560 GB
+used). Re-running any stage requires re-downloading BF16
+(`Qwen/Qwen4-35B-A3B`, ~40 min) — pipeline commands in TASKS/docs.
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:
