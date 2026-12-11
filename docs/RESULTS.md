@@ -256,6 +256,25 @@ experts), activation relative error grows 0.13 (L0) → 0.52 (L39).
 Router weights themselves are precise F32; drift is input-driven.
 A router-KL term with dual-stream targets is a possible pass-3 lever.
 
+### v5 = blockwise pass 2 on final mix (2026-12-11)
+
+Pass-2 states (all 40 layers retrained with ssm_out/attn_output/shared
+expert frozen precise in student) exported with the lesion-shared
+recipe. Measured vs lesion-shared (same recipe, pass-1 states):
+
+| Metric | lesion-shared (pass1) | v5 (pass2) |
+|---|---:|---:|
+| WikiText-2 PPL | 9.356 | **9.321** |
+| GSM8K-50 raw / normalized | 34 / 36 | 29 / 33 |
+| HumanEval-50 | 29/50 | 30/50 |
+| tg128 | — | 65 t/s (bench variance) |
+| VRAM delta @8k / @32k | — / — | 9556 / 10073 MiB |
+
+Pass 2 is within noise of pass 1 on every metric (n=50 evals ±~3
+problems). The mixed-precision allocation, not re-alignment, was the
+lever. Remaining candidates: dual-stream blockwise with router KL,
+latent-code (STE) blockwise QAT, MTP draft head — see TASKS Phase 6.
+
 ## Baseline runtime facts established
 
 - Upstream llama.cpp `qwen4exp` runs this model on the RTX 3060:
