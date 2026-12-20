@@ -2,7 +2,7 @@
 
 > **Looking for model files?** See [Hugging Face](https://huggingface.co/MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary) — the GGUF weights and model card live there (no code).
 >
-> **Looking for code?** You're in the right place: [GitLab](https://gitlab.com/Lalaggi/MonkeyPuzzle) — this repo contains code and docs only. No GGUF files, no `.env`; `models/`, `data/`, `results/`, `runs/` and `third_party/` are gitignored local artefacts.
+> **Looking for code?** You're in the right place: [GitLab](https://gitlab.com/Lalaggi/MonkeyPuzzle) — this repo contains code, docs, and the datasets/calibration tensors under `data/`. No GGUF files, no `.env`; `models/`, `results/`, `runs/` and `third_party/` are gitignored local artefacts.
 
 *MonkeyPuzzle* (Araucaria araucana) is the codename for the quantized
 artifact: like a bonsai, but spikier and far less tame. The 35B-A3B MoE
@@ -42,10 +42,12 @@ Face, not in this repo):
 hf download MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary --local-dir models
 ```
 
-This fetches both shards (~20.5 GB total). `data/`, `results/`, `runs/`
-and `third_party/` are likewise local-only (see `.gitignore`); datasets
-and calibration tensors are regenerable via the scripts in `scripts/`,
-and eval outputs are summarised in `docs/RESULTS.md`.
+This fetches both shards (~20.5 GB total). `results/`, `runs/`
+and `third_party/` are likewise local-only (see `.gitignore`), and
+eval outputs are summarised in `docs/RESULTS.md`. The datasets and
+calibration tensors under `data/` are tracked in this repo — see
+`data/README.md` for the provenance of each file and the scripts that
+regenerate them.
 
 Artifacts (in `models/`):
 
@@ -112,3 +114,8 @@ thinking mode `temp 1.0, top_p 0.95, top_k 20, min_p 0`; non-thinking
   **7.85 GB** of weights → fits 12 GB with KV cache + overhead at moderate context.
 - Q2_0 (upstream group-64, 2.25 bpw) same set: **10.10 GB** → borderline.
 - 1-bit-class (~1.125 bpw): **~5.0 GB** → comfortable, worse quality.
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE). The vendored OpenBonsai code under
+`src/openbonsai/` is also Apache-2.0 (see `src/openbonsai/NOTICE.vendored`).

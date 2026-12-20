@@ -17,9 +17,12 @@
 *.pth
 models/
 
-# Datasets & eval outputs (regenerable — see scripts/fetch_trace_prompts.py,
-# scripts/prepare_calib*.py, scripts/eval_*.py; summarized in docs/RESULTS.md)
-data/
+# Datasets & calibration tensors are tracked in data/ (see data/README.md
+# for provenance and regeneration). Only the redundant source zip is
+# ignored: the extracted WikiText-2 files next to it are the tracked copies.
+data/wikitext-2-raw-v1.zip
+
+# Eval outputs (regenerable — see scripts/eval_*.py; summarized in docs/RESULTS.md)
 results/
 
 # Research clones / local builds (patched llama.cpp etc — see docs/PRISM_PATCH.md)
